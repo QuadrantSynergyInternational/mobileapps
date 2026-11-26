@@ -244,19 +244,33 @@ jobs:
           SUFFIX: ${{ fromJSON(github.event.inputs.params).artifactSuffix }}
         run: |
           set -euo pipefail
-          ipa_name="output-${CONFIGURATION}-${SUFFIX}.ipa"
-          mv "output-${CONFIGURATION}.ipa" "$ipa_name"
+          src_ipa="output-${CONFIGURATION}.ipa"
+          if [ ! -f "$src_ipa" ]; then
+            echo "No IPA was produced by the build ($src_ipa not found)" >&2
+            exit 1
+          fi
+          suffix_tag="${SUFFIX:+-$SUFFIX}"
+          ipa_name="output-${CONFIGURATION}${suffix_tag}.ipa"
+          [ "$src_ipa" != "$ipa_name" ] && mv "$src_ipa" "$ipa_name"
           echo "ipa=$ipa_name" >> "$GITHUB_OUTPUT"
+          release_files="$ipa_name"
           if [ -f manifest.plist ]; then
-            manifest_name="manifest-${SUFFIX}.plist"
-            mv manifest.plist "$manifest_name"
+            manifest_name="manifest${suffix_tag}.plist"
+            [ "manifest.plist" != "$manifest_name" ] && mv manifest.plist "$manifest_name"
             echo "manifest=$manifest_name" >> "$GITHUB_OUTPUT"
+            release_files="${release_files}"$'\n'"${manifest_name}"
           fi
           if [ -f AppStoreInfo.plist ]; then
-            appstore_info_name="AppStoreInfo-${SUFFIX}.plist"
-            mv AppStoreInfo.plist "$appstore_info_name"
+            appstore_info_name="AppStoreInfo${suffix_tag}.plist"
+            [ "AppStoreInfo.plist" != "$appstore_info_name" ] && mv AppStoreInfo.plist "$appstore_info_name"
             echo "appstore_info=$appstore_info_name" >> "$GITHUB_OUTPUT"
+            release_files="${release_files}"$'\n'"${appstore_info_name}"
           fi
+          {
+            echo "files<<__IOS_ARTIFACTS_EOF__"
+            printf '%s\n' "$release_files"
+            echo "__IOS_ARTIFACTS_EOF__"
+          } >> "$GITHUB_OUTPUT"
           suffix_file() {
             local f="$1" s="$2"
             [ -n "$s" ] && [ -f "$f" ] || return 0
@@ -277,6 +291,14 @@ jobs:
           while IFS= read -r -d '' file; do
             suffix_file "$file" "$SUFFIX"
           done < <(find . -type f \( -name 'mapping.txt' -o -name '*.bundle.map' -o -name '*.jsbundle.map' -o -name '*.dSYM.zip' \) -print0)
+          map_files=$(find . -type f \( -name 'mapping*.txt' -o -name '*.bundle.map' -o -name '*.jsbundle.map' -o -name '*.dSYM.zip' \) | sort)
+          if [ -n "$map_files" ]; then
+            {
+              echo "maps<<__IOS_MAPS_EOF__"
+              printf '%s\n' "$map_files"
+              echo "__IOS_MAPS_EOF__"
+            } >> "$GITHUB_OUTPUT"
+          fi
       - name: Upload to release
         id: release
         uses: muhamad-rizki/action-gh-release@v3.0.5
@@ -284,25 +306,19 @@ jobs:
           repository: ${{ fromJSON(github.event.inputs.params).releaseTo }}
           token: ${{ secrets.GH_PAT }}
           fail_on_unmatched_files: true
-          files: |
-            ${{ steps.artifact-names.outputs.ipa }}
-            ${{ steps.artifact-names.outputs.manifest }}
-            ${{ steps.artifact-names.outputs.appstore_info }}
+          files: ${{ steps.artifact-names.outputs.files }}
           tag_name: "v${{ steps.package-version.outputs.current-version}}-${{ fromJSON(github.event.inputs.params).configuration }}-${{ fromJSON(github.event.inputs.params).branch }}"
           body: "IPA Release v${{ steps.package-version.outputs.current-version}} (${{ fromJSON(github.event.inputs.params).configuration }})"
           body_path: ./input/${{ fromJSON(github.event.inputs.params).releasenote != '' && fromJSON(github.event.inputs.params).releasenote || 'releasenote.md' }}
       - name: Upload Source Maps
         id: release-maps
+        if: ${{ steps.artifact-names.outputs.maps != '' }}
         continue-on-error: true
         uses: muhamad-rizki/action-gh-release@v3.0.5
         with:
           repository: ${{ fromJSON(github.event.inputs.params).releaseTo }}
           token: ${{ secrets.GH_PAT }}
-          files: |
-            ./input/**/mapping*.txt
-            ./input/**/*.bundle.map
-            ./input/**/*.jsbundle.map
-            ./**/*.dSYM.zip
+          files: ${{ steps.artifact-names.outputs.maps }}
           tag_name: "v${{ steps.package-version.outputs.current-version}}-${{ fromJSON(github.event.inputs.params).configuration }}-${{ fromJSON(github.event.inputs.params).branch }}"
       - name: Update DB
         env:

@@ -165,12 +165,20 @@ jobs:
             suffix_file "$file" "$SUFFIX"
           done < <(find . -type f \( -name '*.apk' -o -name '*.aab' -o -name 'mapping.txt' -o -name '*.bundle.map' -o -name '*.jsbundle.map' -o -name '*.dSYM.zip' \) -print0)
       - name: Verify Android artifact
+        id: android-artifacts
         run: |
           set -euo pipefail
-          if ! find input -type f -path '*outputs*' \( -name '*.apk' -o -name '*.aab' \) | grep -q .; then
+          artifacts=$(find input -type f -path '*outputs*' \( -name '*.apk' -o -name '*.aab' \) | sort)
+          if [ -z "$artifacts" ]; then
             echo "No APK or AAB was produced by the build" >&2
             exit 1
           fi
+          delim="__ANDROID_ARTIFACTS_EOF__"
+          {
+            echo "files<<${delim}"
+            printf '%s\n' "$artifacts"
+            echo "${delim}"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload to release
         id: release
         uses: muhamad-rizki/action-gh-release@v3.0.5
@@ -178,9 +186,7 @@ jobs:
           repository: ${{ fromJSON(github.event.inputs.params).releaseTo }}
           token: ${{ secrets.GH_PAT }}
           fail_on_unmatched_files: true
-          files: |
-            input/**/outputs/**/*.apk
-            input/**/outputs/**/*.aab
+          files: ${{ steps.android-artifacts.outputs.files }}
           tag_name: "v${{ steps.package-version.outputs.current-version}}-${{ fromJSON(github.event.inputs.params).configuration }}-${{ fromJSON(github.event.inputs.params).branch }}"
           body: "APK Release v${{ steps.package-version.outputs.current-version}} (${{ fromJSON(github.event.inputs.params).configuration }})"
           body_path: ./input/${{ fromJSON(github.event.inputs.params).releasenote != '' && fromJSON(github.event.inputs.params).releasenote || 'releasenote.md' }}
