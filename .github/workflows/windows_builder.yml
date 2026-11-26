@@ -116,15 +116,36 @@ jobs:
         working-directory: input
         env:
           ARTIFACT_PATHS: ${{ toJSON(fromJSON(github.event.inputs.params).artifactPaths) }}
+          SUFFIX: ${{ fromJSON(github.event.inputs.params).artifactSuffix || '' }}
         run: |
           $workspace = (Resolve-Path .).Path
           $paths = $env:ARTIFACT_PATHS | ConvertFrom-Json
+          $suffix = $env:SUFFIX
+          $compoundExts = @('.app.dSYM.zip', '.dSYM.zip', '.jsbundle.map', '.bundle.map', '.tar.gz', '.tar.xz', '.tar.bz2')
           $resolved = foreach ($path in $paths) {
             $matches = Get-ChildItem -Path $path -Force -ErrorAction SilentlyContinue
             if (-not $matches) { throw "Artifact path not found: $path" }
             foreach ($match in $matches) {
               $target = $match.FullName
               if (-not $target.StartsWith("$workspace$([IO.Path]::DirectorySeparatorChar)")) { throw "Artifact path escapes repository" }
+              if ($suffix -and -not $match.PSIsContainer) {
+                $name = $match.Name
+                $alreadySuffixed = $name.EndsWith("-$suffix") -or $name -match "-$([regex]::Escape($suffix))\."
+                if (-not $alreadySuffixed) {
+                  $ext = $compoundExts | Where-Object { $name.EndsWith($_, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+                  if ($ext) {
+                    $stem = $name.Substring(0, $name.Length - $ext.Length)
+                    $ext = $name.Substring($name.Length - $ext.Length)
+                  } else {
+                    $ext = [IO.Path]::GetExtension($name)
+                    $stem = if ($ext) { $name.Substring(0, $name.Length - $ext.Length) } else { $name }
+                  }
+                  $newName = "$stem-$suffix$ext"
+                  $dest = Join-Path $match.DirectoryName $newName
+                  Move-Item -LiteralPath $target -Destination $dest -Force
+                  $target = $dest
+                }
+              }
               $target
             }
           }

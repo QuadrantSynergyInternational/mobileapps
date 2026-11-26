@@ -134,6 +134,32 @@ jobs:
       - name: Run Custom Script (After APK Build)
         run: node scripts/run-custom-script.js --hook after_build
 
+      - name: Name Android artifacts uniquely
+        env:
+          SUFFIX: ${{ fromJSON(steps.fetch-config.outputs.params).artifactSuffix }}
+        run: |
+          set -euo pipefail
+          suffix_file() {
+            local f="$1" s="$2"
+            [ -n "$s" ] && [ -f "$f" ] || return 0
+            local d b stem ext
+            d=$(dirname "$f")
+            b=$(basename "$f")
+            case "$b" in
+              *"-${s}".*|*"-${s}") return 0 ;;
+              *.app.dSYM.zip) stem="${b%.app.dSYM.zip}"; ext=".app.dSYM.zip" ;;
+              *.dSYM.zip)     stem="${b%.dSYM.zip}";     ext=".dSYM.zip" ;;
+              *.jsbundle.map) stem="${b%.jsbundle.map}"; ext=".jsbundle.map" ;;
+              *.bundle.map)   stem="${b%.bundle.map}";   ext=".bundle.map" ;;
+              *.*)            stem="${b%.*}";            ext=".${b##*.}" ;;
+              *)              stem="$b";                 ext="" ;;
+            esac
+            mv "$f" "${d}/${stem}-${s}${ext}"
+          }
+          while IFS= read -r -d '' file; do
+            suffix_file "$file" "$SUFFIX"
+          done < <(find . -type f \( -name '*.apk' -o -name '*.aab' -o -name 'mapping.txt' -o -name '*.bundle.map' -o -name '*.jsbundle.map' -o -name '*.dSYM.zip' \) -print0)
+
       - name: Upload to release
         id: release
         uses: muhamad-rizki/action-gh-release@v3.0.5
@@ -147,21 +173,22 @@ jobs:
           body: "APK Release v${{ steps.package-version.outputs.current-version}} (${{ fromJSON(steps.fetch-config.outputs.params).configuration }})"
           body_path: ./input/${{ fromJSON(steps.fetch-config.outputs.params).releasenote || 'releasenote.md' }}
 
-      - name: Update DB
-        env:
-          APPCENTER_SECRET: ${{ secrets.APPCENTER_SECRET }}
-          APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
-        run: node scripts/update-release.js --release-id "${{ steps.release.outputs.id }}" --commit "${{ steps.package-version.outputs.commit-hash }}"
-
       - name: Upload Source Maps
         id: release-maps
+        continue-on-error: true
         uses: muhamad-rizki/action-gh-release@v3.0.5
         with:
           repository: ${{ fromJSON(steps.fetch-config.outputs.params).releaseTo }}
           token: ${{ secrets.GH_PAT }}
           files: |
-            ./input/android/**/mapping.txt
+            ./input/android/**/mapping*.txt
             ./input/android/**/*.bundle.map
             ./input/android/**/*.jsbundle.map
             ./**/*.dSYM.zip
           tag_name: "v${{ steps.package-version.outputs.current-version}}-${{ fromJSON(steps.fetch-config.outputs.params).configuration }}-${{ fromJSON(steps.fetch-config.outputs.params).branch }}"
+
+      - name: Update DB
+        env:
+          APPCENTER_SECRET: ${{ secrets.APPCENTER_SECRET }}
+          APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
+        run: node scripts/update-release.js --release-id "${{ steps.release.outputs.id }}" --commit "${{ steps.package-version.outputs.commit-hash }}"

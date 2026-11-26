@@ -95,8 +95,37 @@ jobs:
         working-directory: input
         env:
           ARTIFACT_PATHS: ${{ toJSON(fromJSON(github.event.inputs.params).artifactPaths) }}
+          SUFFIX: ${{ fromJSON(github.event.inputs.params).artifactSuffix || '' }}
         run: |
           set -euo pipefail
+          suffix_file() {
+            local f="$1" s="$2"
+            if [ -z "$s" ] || [ ! -f "$f" ]; then
+              printf '%s\n' "$f"
+              return 0
+            fi
+            local d b stem ext dest
+            d=$(dirname "$f")
+            b=$(basename "$f")
+            case "$b" in
+              *"-${s}".*|*"-${s}")
+                printf '%s\n' "$f"
+                return 0
+                ;;
+              *.app.dSYM.zip) stem="${b%.app.dSYM.zip}"; ext=".app.dSYM.zip" ;;
+              *.dSYM.zip)     stem="${b%.dSYM.zip}";     ext=".dSYM.zip" ;;
+              *.jsbundle.map) stem="${b%.jsbundle.map}"; ext=".jsbundle.map" ;;
+              *.bundle.map)   stem="${b%.bundle.map}";   ext=".bundle.map" ;;
+              *.tar.gz)       stem="${b%.tar.gz}";       ext=".tar.gz" ;;
+              *.tar.xz)       stem="${b%.tar.xz}";       ext=".tar.xz" ;;
+              *.tar.bz2)      stem="${b%.tar.bz2}";      ext=".tar.bz2" ;;
+              *.*)            stem="${b%.*}";            ext=".${b##*.}" ;;
+              *)              stem="$b";                 ext="" ;;
+            esac
+            dest="${d}/${stem}-${s}${ext}"
+            mv "$f" "$dest"
+            printf '%s\n' "$dest"
+          }
           workspace=$(realpath "$PWD")
           paths=$(mktemp)
           node - <<'NODE' > "$paths"
@@ -111,6 +140,7 @@ jobs:
             for match in "${matches[@]}"; do
               target=$(realpath "$match")
               case "$target" in "$workspace"/*) ;; *) echo "Artifact path escapes repository" >&2; exit 1 ;; esac
+              target=$(suffix_file "$target" "$SUFFIX")
               printf '%s\n' "$target" >> "$resolved"
             done
           done < "$paths"

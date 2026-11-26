@@ -63,6 +63,11 @@ async function main() {
     projectid: projectId,
     project_id: projectId,
   };
+  if (!mergedParams.artifactSuffix) {
+    mergedParams.artifactSuffix = `${new Date().toISOString().slice(11, 19).replace(/:/g, '')}-${Math.random()
+      .toString(36)
+      .substring(2, 7)}`;
+  }
 
   let provisionFile = '';
   if (platform === 'ios' || mergedParams.platform === 'ios' || mergedParams.platform === 'all') {
@@ -108,6 +113,7 @@ async function main() {
   setOutput('flavor', mergedParams.flavor || '');
   setOutput('configuration', mergedParams.configuration || '');
   setOutput('unique_id', mergedParams.uniqueId || '');
+  setOutput('artifact_suffix', mergedParams.artifactSuffix);
   setOutput('project_id', projectId);
   setOutput('p12_password', mergedParams.p12pass || '');
 

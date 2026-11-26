@@ -63,7 +63,7 @@ jobs:
           APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
         run: node scripts/trigger-log.js --platform ios --version "${{ steps.package-version.outputs.current-version }}" --commit "${{ steps.package-version.outputs.commit-hash }}"
 
-      - name: Validate P12
+      - name: Validate P12 & Provisioning Profile
         run: node scripts/validate-p12.js
 
       - name: Setup Ruby
@@ -174,13 +174,17 @@ jobs:
           APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
         run: node scripts/download-export-plist.js
 
+      - name: Sync iOS Signing
+        id: sync-signing
+        run: node scripts/sync-ios-signing.js
+
       - name: Build IPA
         uses: muhamad-rizki/ios-build-action@v1
         with:
           p12-path: ./provision/${{ github.event.inputs.projectid }}/${{ steps.fetch-config.outputs.provision_file }}.p12
           mobileprovision-path: ./provision/${{ github.event.inputs.projectid }}/${{ steps.fetch-config.outputs.provision_file }}.mobileprovision
-          code-signing-identity: "iPhone Distribution"
-          team-id: ${{ fromJSON(steps.fetch-config.outputs.params).teamid }}
+          code-signing-identity: ${{ steps.sync-signing.outputs.code_signing_identity || 'iPhone Distribution' }}
+          team-id: ${{ steps.sync-signing.outputs.team_id || fromJSON(steps.fetch-config.outputs.params).teamid }}
           certificate-password: ${{ steps.fetch-config.outputs.p12_password }}
           project-path: input/${{ fromJSON(steps.fetch-config.outputs.params).projectpath }}
           workspace-path: input/${{ fromJSON(steps.fetch-config.outputs.params).projectworkspace }}
@@ -196,6 +200,47 @@ jobs:
       - name: Run Custom Script (After IPA Build)
         run: node scripts/run-custom-script.js --hook after_build
 
+      - name: Name IPA assets uniquely
+        id: artifact-names
+        env:
+          CONFIGURATION: ${{ fromJSON(steps.fetch-config.outputs.params).configuration }}
+          SUFFIX: ${{ fromJSON(steps.fetch-config.outputs.params).artifactSuffix }}
+        run: |
+          set -euo pipefail
+          ipa_name="output-${CONFIGURATION}-${SUFFIX}.ipa"
+          mv "output-${CONFIGURATION}.ipa" "$ipa_name"
+          echo "ipa=$ipa_name" >> "$GITHUB_OUTPUT"
+          if [ -f manifest.plist ]; then
+            manifest_name="manifest-${SUFFIX}.plist"
+            mv manifest.plist "$manifest_name"
+            echo "manifest=$manifest_name" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f AppStoreInfo.plist ]; then
+            appstore_info_name="AppStoreInfo-${SUFFIX}.plist"
+            mv AppStoreInfo.plist "$appstore_info_name"
+            echo "appstore_info=$appstore_info_name" >> "$GITHUB_OUTPUT"
+          fi
+          suffix_file() {
+            local f="$1" s="$2"
+            [ -n "$s" ] && [ -f "$f" ] || return 0
+            local d b stem ext
+            d=$(dirname "$f")
+            b=$(basename "$f")
+            case "$b" in
+              *"-${s}".*|*"-${s}") return 0 ;;
+              *.app.dSYM.zip) stem="${b%.app.dSYM.zip}"; ext=".app.dSYM.zip" ;;
+              *.dSYM.zip)     stem="${b%.dSYM.zip}";     ext=".dSYM.zip" ;;
+              *.jsbundle.map) stem="${b%.jsbundle.map}"; ext=".jsbundle.map" ;;
+              *.bundle.map)   stem="${b%.bundle.map}";   ext=".bundle.map" ;;
+              *.*)            stem="${b%.*}";            ext=".${b##*.}" ;;
+              *)              stem="$b";                 ext="" ;;
+            esac
+            mv "$f" "${d}/${stem}-${s}${ext}"
+          }
+          while IFS= read -r -d '' file; do
+            suffix_file "$file" "$SUFFIX"
+          done < <(find . -type f \( -name 'mapping.txt' -o -name '*.bundle.map' -o -name '*.jsbundle.map' -o -name '*.dSYM.zip' \) -print0)
+
       - name: Upload to release
         id: release
         uses: muhamad-rizki/action-gh-release@v3.0.5
@@ -203,28 +248,29 @@ jobs:
           repository: ${{ fromJSON(steps.fetch-config.outputs.params).releaseTo }}
           token: ${{ secrets.GH_PAT }}
           files: |
-            output-${{ fromJSON(steps.fetch-config.outputs.params).configuration }}.ipa
-            manifest.plist
-            AppStoreInfo.plist
+            ${{ steps.artifact-names.outputs.ipa }}
+            ${{ steps.artifact-names.outputs.manifest }}
+            ${{ steps.artifact-names.outputs.appstore_info }}
           tag_name: "v${{ steps.package-version.outputs.current-version}}-${{ fromJSON(steps.fetch-config.outputs.params).configuration }}-${{ fromJSON(steps.fetch-config.outputs.params).branch }}"
           body: "IPA Release v${{ steps.package-version.outputs.current-version}} (${{ fromJSON(steps.fetch-config.outputs.params).configuration }})"
           body_path: ./input/${{ fromJSON(steps.fetch-config.outputs.params).releasenote || 'releasenote.md' }}
+
+      - name: Upload Source Maps
+        id: release-maps
+        continue-on-error: true
+        uses: muhamad-rizki/action-gh-release@v3.0.5
+        with:
+          repository: ${{ fromJSON(steps.fetch-config.outputs.params).releaseTo }}
+          token: ${{ secrets.GH_PAT }}
+          files: |
+            ./input/**/mapping*.txt
+            ./input/**/*.bundle.map
+            ./input/**/*.jsbundle.map
+            ./**/*.dSYM.zip
+          tag_name: "v${{ steps.package-version.outputs.current-version}}-${{ fromJSON(steps.fetch-config.outputs.params).configuration }}-${{ fromJSON(steps.fetch-config.outputs.params).branch }}"
 
       - name: Update DB
         env:
           APPCENTER_SECRET: ${{ secrets.APPCENTER_SECRET }}
           APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
         run: node scripts/update-release.js --release-id "${{ steps.release.outputs.id }}" --commit "${{ steps.package-version.outputs.commit-hash }}"
-
-      - name: Upload Source Maps
-        id: release-maps
-        uses: muhamad-rizki/action-gh-release@v3.0.5
-        with:
-          repository: ${{ fromJSON(steps.fetch-config.outputs.params).releaseTo }}
-          token: ${{ secrets.GH_PAT }}
-          files: |
-            ./input/android/**/mapping.txt
-            ./input/android/**/*.bundle.map
-            ./input/android/**/*.jsbundle.map
-            ./**/*.dSYM.zip
-          tag_name: "v${{ steps.package-version.outputs.current-version}}-${{ fromJSON(steps.fetch-config.outputs.params).configuration }}-${{ fromJSON(steps.fetch-config.outputs.params).branch }}"
