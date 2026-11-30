@@ -5,6 +5,7 @@ const path = require('node:path');
 const { describe, it } = require('node:test');
 
 const {
+  buildSecretsEndpoint,
   exportSecretsToGitHubEnv,
   formatDotEnvValue,
   formatGitHubEnvEntry,
@@ -92,5 +93,19 @@ describe('pull-secrets', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('includes buildParamId and uniqueId query parameters when provided', () => {
+    assert.equal(
+      buildSecretsEndpoint('appcenter.example.com', 'my-app', {
+        buildParamId: 42,
+        uniqueId: '1700-abc',
+      }),
+      'https://appcenter.example.com/projects/my-app/secrets?buildParamId=42&uniqueId=1700-abc'
+    );
+    assert.equal(
+      buildSecretsEndpoint('appcenter.example.com', 'my-app', {}),
+      'https://appcenter.example.com/projects/my-app/secrets'
+    );
   });
 });

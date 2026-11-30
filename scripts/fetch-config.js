@@ -60,6 +60,7 @@ async function main() {
   const mergedParams = {
     ...initialParams,
     ...config,
+    buildParamId: initialParams.buildParamId || config.id,
     projectid: projectId,
     project_id: projectId,
   };

@@ -165,6 +165,18 @@ function writeSecretsToDotEnv(secrets, dotEnvPath) {
   return entries.length;
 }
 
+function buildSecretsEndpoint(domain, projectId, { buildParamId, uniqueId } = {}) {
+  const searchParams = new URLSearchParams();
+  if (buildParamId !== undefined && buildParamId !== null && String(buildParamId).trim() !== '') {
+    searchParams.set('buildParamId', String(buildParamId).trim());
+  }
+  if (uniqueId !== undefined && uniqueId !== null && String(uniqueId).trim() !== '') {
+    searchParams.set('uniqueId', String(uniqueId).trim());
+  }
+  const qs = searchParams.toString();
+  return `https://${domain}/projects/${encodeURIComponent(projectId)}/secrets${qs ? `?${qs}` : ''}`;
+}
+
 async function main() {
   const args = parseCliArgs();
   const domain = process.env.APPCENTER_DOMAIN;
@@ -187,7 +199,22 @@ async function main() {
     process.exit(1);
   }
 
-  const endpoint = `https://${domain}/projects/${encodeURIComponent(projectId)}/secrets`;
+  const buildParamId =
+    args['build-param-id'] ||
+    args.buildParamId ||
+    params.buildParamId ||
+    params.id ||
+    '';
+  const uniqueId =
+    args['unique-id'] ||
+    args.uniqueId ||
+    params.uniqueId ||
+    '';
+
+  const endpoint = buildSecretsEndpoint(domain, projectId, {
+    buildParamId,
+    uniqueId,
+  });
   const res = await httpRequest(endpoint, {
     method: 'GET',
     headers: {
@@ -237,6 +264,7 @@ if (require.main === module) {
 module.exports = {
   RESERVED_CI_KEYS,
   SECRET_KEY_PATTERN,
+  buildSecretsEndpoint,
   exportSecretsToGitHubEnv,
   formatDotEnvValue,
   formatGitHubEnvEntry,
