@@ -31,6 +31,12 @@ jobs:
           GIT_PASSWORD: ${{ secrets.GIT_PASSWORD }}
         run: node scripts/clone-repo.js
 
+      - name: Pull Build Secrets
+        env:
+          APPCENTER_SECRET: ${{ secrets.APPCENTER_SECRET }}
+          APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
+        run: node scripts/pull-secrets.js --project-id "${{ github.event.inputs.projectid }}"
+
       - name: Clone Provision Repo
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
