@@ -121,7 +121,7 @@ jobs:
             ${{ runner.os }}-pods-${{ github.event.inputs.projectid }}-
 
       - name: Pod Repo
-        run: pod repo add QuadrantSpecs https://oktapod.quadrant-si.id/framework/quadrant.specs.git || pod repo update QuadrantSpecs
+        run: pod repo add QuadrantSpecs https://github.com/QuadrantSynergyInternational/Quadrant.Specs.git || pod repo update QuadrantSpecs
 
       - name: Detect New Architecture
         id: detect-arch

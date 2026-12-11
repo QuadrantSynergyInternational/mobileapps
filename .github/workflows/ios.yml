@@ -143,7 +143,7 @@ jobs:
       #     restore-keys: |
       #       ${{ runner.os }}-pods-${{ fromJSON(github.event.inputs.params).projectid }}-${{ fromJSON(github.event.inputs.params).branch }}-
       - name: Pod Repo
-        run: pod repo add QuadrantSpecs https://oktapod.quadrant-si.id/framework/quadrant.specs.git || pod repo update QuadrantSpecs
+        run: pod repo add QuadrantSpecs https://github.com/QuadrantSynergyInternational/Quadrant.Specs.git || pod repo update QuadrantSpecs
       # - name: Clean Podfile.lock
       #   run: rm -rf ./input/ios/Podfile.lock
       - name: Detect New Architecture
