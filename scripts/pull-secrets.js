@@ -2,12 +2,14 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
 const {
   parseCliArgs,
   loadParams,
   maskValue,
   httpRequest,
 } = require('./ci-helper');
+const { prepareAndroidSigning } = require('./prepare-android-signing');
 
 const SECRET_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const RESERVED_CI_KEYS = new Set([
@@ -177,6 +179,69 @@ function buildSecretsEndpoint(domain, projectId, { buildParamId, uniqueId } = {}
   return `https://${domain}/projects/${encodeURIComponent(projectId)}/secrets${qs ? `?${qs}` : ''}`;
 }
 
+async function prepareSelectedAndroidKeystore(domain, projectId, name, secret) {
+  const safeName = path.basename(name);
+  if (safeName !== name || !/\.(p12|pfx|jks|keystore)$/i.test(safeName)) {
+    throw new Error('Selected Android signing file name is invalid.');
+  }
+
+  const detailsUrl = `https://${domain}/projects/${encodeURIComponent(projectId)}/provision?name=${encodeURIComponent(safeName)}&details=true`;
+  const detailsResponse = await httpRequest(detailsUrl, {
+    headers: { 'X-AppCenter-Secret': secret },
+  });
+  if (!detailsResponse.ok) {
+    throw new Error(`Failed to fetch signing credentials: HTTP ${detailsResponse.status}`);
+  }
+
+  let details;
+  try {
+    details = JSON.parse(detailsResponse.body);
+  } catch {
+    throw new Error('AppCenter returned invalid signing credentials.');
+  }
+  if (!details.password || !details.key_alias) {
+    throw new Error('The selected Android keystore needs a store password and key alias in App Code Signing.');
+  }
+
+  const downloadUrl = `https://${domain}/projects/${encodeURIComponent(projectId)}/provision?name=${encodeURIComponent(safeName)}&download=true`;
+  const fileBytes = await downloadBinary(downloadUrl, {
+    'X-AppCenter-Secret': secret,
+  });
+  const base64 = fileBytes.toString('base64');
+  prepareAndroidSigning({
+    ...process.env,
+    ANDROID_RELEASE_KEYSTORE_BASE64: base64,
+    ANDROID_RELEASE_STORE_FILE_NAME: safeName,
+    ANDROID_RELEASE_STORE_PASSWORD: details.password,
+    ANDROID_RELEASE_KEY_PASSWORD: details.key_password || details.password,
+    ANDROID_RELEASE_KEY_ALIAS: details.key_alias,
+  });
+}
+
+async function downloadBinary(url, headers) {
+  if (typeof globalThis.fetch === 'function') {
+    const response = await globalThis.fetch(url, { headers });
+    if (!response.ok) {
+      throw new Error(`Failed to download Android keystore: HTTP ${response.status}`);
+    }
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => {
+        if ((response.statusCode || 0) < 200 || (response.statusCode || 0) >= 300) {
+          reject(new Error(`Failed to download Android keystore: HTTP ${response.statusCode || 0}`));
+          return;
+        }
+        resolve(Buffer.concat(chunks));
+      });
+    }).on('error', reject);
+  });
+}
+
 async function main() {
   const args = parseCliArgs();
   const domain = process.env.APPCENTER_DOMAIN;
@@ -237,6 +302,20 @@ async function main() {
 
   const secrets = payload && payload.secrets;
   const count = exportSecretsToGitHubEnv(secrets);
+  const selectedAndroidKeystore =
+    params.android_keystore || params.androidKeystore || '';
+  const isAndroidBuild =
+    params.ciPlatform === 'android' || params.platform === 'android';
+  if (selectedAndroidKeystore && isAndroidBuild) {
+    await prepareSelectedAndroidKeystore(
+      domain,
+      projectId,
+      selectedAndroidKeystore,
+      secret
+    );
+  } else if (isAndroidBuild && secrets && secrets.ANDROID_RELEASE_KEYSTORE_BASE64) {
+    prepareAndroidSigning({ ...process.env, ...secrets });
+  }
 
   const inputDir = path.join(process.cwd(), 'input');
   const explicitEnvFile = args['env-file'] || args.envFile;
@@ -246,7 +325,12 @@ async function main() {
       ? path.join(inputDir, '.env')
       : null;
 
-  const envFileCount = dotEnvPath ? writeSecretsToDotEnv(secrets, dotEnvPath) : 0;
+  const appEnvSecrets = Object.fromEntries(
+    Object.entries(secrets || {}).filter(
+      ([key]) => !key.startsWith('ANDROID_RELEASE_')
+    )
+  );
+  const envFileCount = dotEnvPath ? writeSecretsToDotEnv(appEnvSecrets, dotEnvPath) : 0;
   console.log(
     `[pull-secrets] Loaded ${count} build secret(s) into runner environment${
       envFileCount > 0 ? ` and wrote ${path.relative(process.cwd(), dotEnvPath)}` : ''
@@ -269,5 +353,7 @@ module.exports = {
   formatDotEnvValue,
   formatGitHubEnvEntry,
   maskSecretLines,
+  downloadBinary,
+  prepareSelectedAndroidKeystore,
   writeSecretsToDotEnv,
 };

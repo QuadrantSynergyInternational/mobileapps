@@ -47,6 +47,9 @@ jobs:
           APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
         run: node scripts/pull-secrets.js --project-id "${{ github.event.inputs.projectid }}"
 
+      - name: Enforce Android Release Signing
+        run: node scripts/sync-android-signing.js
+
       - name: Run Custom Script (After Clone)
         run: node scripts/run-custom-script.js --hook after_clone
 
