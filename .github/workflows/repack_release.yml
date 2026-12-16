@@ -36,6 +36,7 @@ jobs:
           appcenter_domain: ${{ secrets.APPCENTER_DOMAIN }}
           git_username: ${{ secrets.GIT_USERNAME }}
           git_password: ${{ secrets.GIT_PASSWORD }}
+          gh_pat: ${{ secrets.GH_PAT }}
 
       - name: Repack and Sign APK
         env:
@@ -97,6 +98,7 @@ jobs:
           appcenter_domain: ${{ secrets.APPCENTER_DOMAIN }}
           git_username: ${{ secrets.GIT_USERNAME }}
           git_password: ${{ secrets.GIT_PASSWORD }}
+          gh_pat: ${{ secrets.GH_PAT }}
 
       - name: Clone Provision Repo
         env:

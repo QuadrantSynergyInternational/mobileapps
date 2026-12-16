@@ -38,6 +38,7 @@ jobs:
         env:
           GIT_USERNAME: ${{ secrets.GIT_USERNAME }}
           GIT_PASSWORD: ${{ secrets.GIT_PASSWORD }}
+          GH_PAT: ${{ secrets.GH_PAT }}
         run: node scripts/clone-repo.js
 
       - name: Pull Build Secrets

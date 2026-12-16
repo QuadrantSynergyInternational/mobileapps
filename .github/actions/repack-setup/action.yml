@@ -25,6 +25,10 @@ inputs:
   git_password:
     description: Git password / token for self-hosted clone
     required: true
+  gh_pat:
+    description: GitHub Personal Access Token for private GitHub clone
+    required: false
+    default: ''
 
 outputs:
   current-version:
@@ -43,6 +47,7 @@ runs:
       env:
         GIT_USERNAME: ${{ inputs.git_username }}
         GIT_PASSWORD: ${{ inputs.git_password }}
+        GH_PAT: ${{ inputs.gh_pat }}
       run: node scripts/clone-repo.js
 
     - name: Pull Build Secrets

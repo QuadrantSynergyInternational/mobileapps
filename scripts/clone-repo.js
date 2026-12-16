@@ -1,56 +1,176 @@
 #!/usr/bin/env node
 const { execFileSync } = require('child_process');
-const { parseCliArgs, loadParams } = require('./ci-helper');
+const { parseCliArgs, loadParams, maskValue } = require('./ci-helper');
 
-function main() {
-  const args = parseCliArgs();
-  const params = loadParams();
+const GITHUB_TOKEN_PATTERN = /^(gh[pousr]_|github_pat_)/i;
 
+function isGitHubHost(hostname) {
+  const host = String(hostname || '').trim().toLowerCase();
+  return host === 'github.com' || host.endsWith('.github.com');
+}
+
+function normalizeRepoUrl(rawRepo) {
+  const trimmed = String(rawRepo || '').trim();
+  if (!trimmed) return null;
+
+  let normalized = trimmed;
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(normalized);
+
+  // SCP-style SSH URL: git@github.com:org/repo.git
+  const scpMatch = !hasScheme && normalized.match(/^[^/@:\s]+@([^:/\s]+):(.+)$/);
+  if (scpMatch) {
+    const [, host, repoPath] = scpMatch;
+    normalized = `https://${host}/${repoPath.replace(/^\/+/, '')}`;
+  } else if (/^ssh:\/\//i.test(normalized)) {
+    const withoutScheme = normalized.replace(/^ssh:\/\//i, '').replace(/^[^/@]+@/, '');
+    const slashIdx = withoutScheme.indexOf('/');
+    if (slashIdx === -1) return null;
+    const hostPart = withoutScheme.slice(0, slashIdx).replace(/:22$/, '');
+    const pathPart = withoutScheme.slice(slashIdx);
+    normalized = `https://${hostPart}${pathPart}`;
+  } else if (hasScheme) {
+    const withoutScheme = normalized
+      .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
+      .replace(/^[^/@]+@/, '');
+    normalized = `https://${withoutScheme}`;
+  } else {
+    const withoutUser = normalized.replace(/^[^/@]+@/, '');
+    const parts = withoutUser.split('/');
+    if (parts.length === 2 && !parts[0].includes('.') && !parts[0].includes(':') && parts[1]) {
+      normalized = `https://github.com/${withoutUser}`;
+    } else {
+      normalized = `https://${withoutUser}`;
+    }
+  }
+
+  try {
+    const parsed = new URL(normalized.replace(/\/+$/, ''));
+    if (!parsed.hostname || parsed.pathname === '/') {
+      return null;
+    }
+    return {
+      url: parsed.toString(),
+      origin: parsed.origin,
+      hostname: parsed.hostname.toLowerCase(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return '';
+}
+
+function resolveAuthConfig(repoInfo, { args = {}, params = {}, env = process.env } = {}) {
+  const provider = String(args.provider || params.git_provider || params.provider || '')
+    .trim()
+    .toLowerCase();
+  const isGitHub = provider === 'github' || isGitHubHost(repoInfo.hostname);
+
+  if (isGitHub) {
+    const explicitPasswordToken =
+      typeof env.GIT_PASSWORD === 'string' && GITHUB_TOKEN_PATTERN.test(env.GIT_PASSWORD.trim())
+        ? env.GIT_PASSWORD.trim()
+        : '';
+
+    const token = firstNonEmpty(
+      args.token,
+      params.git_token,
+      params.gh_pat,
+      params.github_token,
+      env.GH_PAT,
+      env.GH_TOKEN,
+      env.GITHUB_TOKEN,
+      env.GIT_TOKEN,
+      explicitPasswordToken
+    );
+
+    if (!token) {
+      return { authArgs: [], hasAuth: false, isGitHub: true, secretsToMask: [] };
+    }
+
+    const auth = Buffer.from(`x-access-token:${token}`).toString('base64');
+    return {
+      authArgs: ['-c', `http.${repoInfo.origin}/.extraheader=Authorization: Basic ${auth}`],
+      hasAuth: true,
+      isGitHub: true,
+      secretsToMask: [token, auth],
+    };
+  }
+
+  const username = firstNonEmpty(args.username, env.GIT_USERNAME);
+  const password = firstNonEmpty(args.password, args.token, env.GIT_PASSWORD, env.GIT_TOKEN);
+
+  if (!username || !password) {
+    return { authArgs: [], hasAuth: false, isGitHub: false, secretsToMask: [] };
+  }
+
+  const auth = Buffer.from(`${username}:${password}`).toString('base64');
+  return {
+    authArgs: ['-c', `http.${repoInfo.origin}/.extraheader=Authorization: Basic ${auth}`],
+    hasAuth: true,
+    isGitHub: false,
+    secretsToMask: [password, auth],
+  };
+}
+
+function cloneRepo({ args = parseCliArgs(), params = loadParams(), env = process.env, runGit = execFileSync } = {}) {
   const branch = args.branch || params.branch;
   const repo = args.repo || params.repo;
   const targetDir = args.target || 'input';
 
   if (!branch || !repo) {
-    console.error('[clone-repo] Missing branch or repo in parameters.');
-    process.exit(1);
+    throw new Error('Missing branch or repo in parameters.');
   }
 
-  const username = process.env.GIT_USERNAME;
-  const password = process.env.GIT_PASSWORD;
-
-  const cleanRepo = repo.replace(/^https?:\/\//i, '').replace(/^[^@]+@/, '');
-  const cloneUrl = `https://${cleanRepo}`;
-
-  const authArgs = [];
-  if (username && password) {
-    const auth = Buffer.from(`${username}:${password}`).toString('base64');
-    authArgs.push('-c', `http.extraheader=Authorization: Basic ${auth}`);
+  const repoInfo = normalizeRepoUrl(repo);
+  if (!repoInfo) {
+    throw new Error(`Invalid repository URL or path: "${repo}".`);
   }
+
+  const auth = resolveAuthConfig(repoInfo, { args, params, env });
+  for (const secret of auth.secretsToMask) {
+    maskValue(secret);
+  }
+
+  const gitEnv = {
+    ...env,
+    GIT_TERMINAL_PROMPT: '0',
+  };
 
   const gitArgs = [
-    ...authArgs,
+    ...auth.authArgs,
     'clone',
     '--depth=1',
     '--single-branch',
     '--branch',
     branch,
-    cloneUrl,
+    repoInfo.url,
     targetDir,
   ];
 
-  console.log(`[clone-repo] Cloning branch "${branch}" into "${targetDir}"...`);
+  console.log(
+    `[clone-repo] Cloning branch "${branch}" from "${repoInfo.url}" into "${targetDir}"...`
+  );
   try {
-    execFileSync('git', gitArgs, {
+    runGit('git', gitArgs, {
       stdio: ['ignore', 'inherit', 'inherit'],
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: '0',
-      },
+      env: gitEnv,
     });
     console.log(`[clone-repo] Successfully cloned repository into "${targetDir}".`);
   } catch {
-    console.error(`[clone-repo] Failed to clone repository branch "${branch}".`);
-    process.exit(1);
+    if (auth.isGitHub && !auth.hasAuth) {
+      throw new Error(
+        `Failed to clone repository branch "${branch}" from "${repoInfo.url}". Hint: No GitHub token (GH_PAT / GH_TOKEN / GITHUB_TOKEN) was found; a token is required for private GitHub repositories.`
+      );
+    }
+    throw new Error(`Failed to clone repository branch "${branch}" from "${repoInfo.url}".`);
   }
 
   const targetCommit = args.commit || params.commit_hash;
@@ -58,7 +178,7 @@ function main() {
     console.log(`[clone-repo] Checking out target commit "${targetCommit}"...`);
     let currentHead = '';
     try {
-      currentHead = execFileSync('git', ['-C', targetDir, 'rev-parse', 'HEAD'], {
+      currentHead = runGit('git', ['-C', targetDir, 'rev-parse', 'HEAD'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
       }).trim();
@@ -72,37 +192,45 @@ function main() {
     }
 
     try {
-      execFileSync(
+      runGit(
         'git',
-        [...authArgs, '-C', targetDir, 'fetch', '--depth=1', 'origin', targetCommit],
+        [...auth.authArgs, '-C', targetDir, 'fetch', '--depth=1', 'origin', targetCommit],
         {
           stdio: ['ignore', 'inherit', 'inherit'],
-          env: {
-            ...process.env,
-            GIT_TERMINAL_PROMPT: '0',
-          },
+          env: gitEnv,
         }
       );
-      execFileSync('git', ['-C', targetDir, 'checkout', targetCommit], {
+      runGit('git', ['-C', targetDir, 'checkout', targetCommit], {
         stdio: ['ignore', 'inherit', 'inherit'],
       });
       console.log(`[clone-repo] Successfully checked out commit "${targetCommit}".`);
     } catch {
       try {
-        execFileSync('git', ['-C', targetDir, 'checkout', targetCommit], {
+        runGit('git', ['-C', targetDir, 'checkout', targetCommit], {
           stdio: ['ignore', 'inherit', 'inherit'],
         });
         console.log(`[clone-repo] Successfully checked out local commit "${targetCommit}".`);
       } catch (err) {
-        console.warn(`[clone-repo] Warning: Could not checkout commit "${targetCommit}": ${err.message}`);
+        console.warn(
+          `[clone-repo] Warning: Could not checkout commit "${targetCommit}": ${err.message}`
+        );
       }
     }
   }
 }
 
-try {
-  main();
-} catch (err) {
-  console.error('[clone-repo] Unexpected error:', err.message);
-  process.exit(1);
+if (require.main === module) {
+  try {
+    cloneRepo();
+  } catch (err) {
+    console.error('[clone-repo] Error:', err.message);
+    process.exit(1);
+  }
 }
+
+module.exports = {
+  isGitHubHost,
+  normalizeRepoUrl,
+  resolveAuthConfig,
+  cloneRepo,
+};
