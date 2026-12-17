@@ -20,7 +20,7 @@ jobs:
 
       - name: Setup Java JDK
         uses: actions/setup-java@v4.4.0
-        if: ${{ fromJSON(github.event.inputs.params).java != '' }}
+        if: ${{ fromJSON(github.event.inputs.params).java != '' && fromJSON(github.event.inputs.params).java != null }}
         with:
           java-version: ${{ fromJSON(github.event.inputs.params).java }}
           distribution: corretto

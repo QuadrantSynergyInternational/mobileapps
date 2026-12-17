@@ -114,14 +114,14 @@ jobs:
         run: node scripts/validate-p12.js
       - name: Setup Ruby
         uses: ruby/setup-ruby@v1
-        if: ${{ fromJSON(github.event.inputs.params).ruby != '' }}
+        if: ${{ fromJSON(github.event.inputs.params).ruby != '' && fromJSON(github.event.inputs.params).ruby != null }}
         with:
           ruby-version: "3.3"
           bundler-cache: true
           working-directory: ./input
       - name: Setup Node.js environment
         uses: actions/setup-node@v4.0.4
-        if: ${{ fromJSON(github.event.inputs.params).node != '' }}
+        if: ${{ fromJSON(github.event.inputs.params).node != '' && fromJSON(github.event.inputs.params).node != null }}
         with:
           node-version: ${{ fromJSON(github.event.inputs.params).node }}
       - name: Cache Node Modules
@@ -305,8 +305,8 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$derived_data" \
             -showBuildSettings)
-          target_build_dir=$(printf '%s\n' "$build_settings" | awk -F ' = ' '/^[[:space:]]*TARGET_BUILD_DIR = / {print $2; exit}')
-          full_product_name=$(printf '%s\n' "$build_settings" | awk -F ' = ' '/^[[:space:]]*FULL_PRODUCT_NAME = / {print $2; exit}')
+          target_build_dir=$(awk -F ' = ' '/^[[:space:]]*TARGET_BUILD_DIR = / && !found {print $2; found=1}' <<< "$build_settings")
+          full_product_name=$(awk -F ' = ' '/^[[:space:]]*FULL_PRODUCT_NAME = / && !found {print $2; found=1}' <<< "$build_settings")
 
           app_path=""
           if [ -n "$target_build_dir" ] && [ -n "$full_product_name" ] && [ -d "${target_build_dir}/${full_product_name}" ]; then

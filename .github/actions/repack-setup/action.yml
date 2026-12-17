@@ -97,7 +97,7 @@ runs:
       run: node scripts/trigger-log.js --platform "${{ inputs.platform }}" --version "${{ steps.package-version.outputs.current-version }}"
 
     - name: Setup Node.js
-      if: ${{ fromJSON(inputs.params).node != '' }}
+      if: ${{ fromJSON(inputs.params).node != '' && fromJSON(inputs.params).node != null }}
       uses: actions/setup-node@v4.0.4
       with:
         node-version: ${{ fromJSON(inputs.params).node }}

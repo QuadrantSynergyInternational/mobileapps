@@ -158,13 +158,13 @@ GH_TOKEN="$GH_TOKEN" gh release download "$RELEASE_TAG" \
 
 # Resolve the downloaded file.
 if [[ "$IPA_FILENAME" != *"*"* && "$IPA_FILENAME" != *"?"* ]]; then
-  DOWNLOADED_IPA=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name "$IPA_FILENAME" | head -n 1)
+  DOWNLOADED_IPA=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name "$IPA_FILENAME" | sort | awk 'NR==1')
   if [[ -z "$DOWNLOADED_IPA" ]]; then
     echo "⚠️  IPA named '$IPA_FILENAME' not found — falling back to first available IPA."
-    DOWNLOADED_IPA=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.ipa' | sort | head -n 1)
+    DOWNLOADED_IPA=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.ipa' | sort | awk 'NR==1')
   fi
 else
-  DOWNLOADED_IPA=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.ipa' | sort | head -n 1)
+  DOWNLOADED_IPA=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.ipa' | sort | awk 'NR==1')
 fi
 if [[ -z "$DOWNLOADED_IPA" ]]; then
   echo "❌ No IPA file found in $RELEASE_DOWNLOAD_DIR after download."
@@ -178,7 +178,8 @@ echo "📦 Unpacking IPA..."
 mkdir -p "$RELEASE_DOWNLOAD_DIR/unpacked_ipa"
 unzip -qo "$DOWNLOADED_IPA" -d "$RELEASE_DOWNLOAD_DIR/unpacked_ipa"
 
-APP_NAME=$(find "$RELEASE_DOWNLOAD_DIR/unpacked_ipa/Payload" -maxdepth 1 -name "*.app" -type d | head -n 1 | xargs basename)
+APP_PATH=$(find "$RELEASE_DOWNLOAD_DIR/unpacked_ipa/Payload" -maxdepth 1 -name "*.app" -type d | sort | awk 'NR==1')
+APP_NAME="${APP_PATH:+$(basename "$APP_PATH")}"
 if [[ -z "$APP_NAME" ]]; then
   echo "❌ Could not find .app bundle inside IPA."
   exit 1
@@ -216,7 +217,7 @@ cp "$MOBILEPROVISION_PATH" "$RELEASE_DOWNLOAD_DIR/unpacked_ipa/Payload/$APP_NAME
 
 # ── Resign ───────────────────────────────────────────────────────────────────
 IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_NAME" \
-  | head -1 | grep -o '"[^"]*"' | tr -d '"')
+  | awk 'NR==1' | grep -o '"[^"]*"' | tr -d '"')
 echo "🔑 Signing with identity: $IDENTITY"
 
 # Extract entitlements from the provisioning profile

@@ -84,13 +84,13 @@ GH_TOKEN="$GH_TOKEN" gh release download "$RELEASE_TAG" \
 # If APK_FILENAME is a specific name (no wildcards), use it as a find filter.
 # Otherwise (default *.apk) pick the first APK found.
 if [[ "$APK_FILENAME" != *"*"* && "$APK_FILENAME" != *"?"* ]]; then
-  DOWNLOADED_APK=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name "$APK_FILENAME" | head -n 1)
+  DOWNLOADED_APK=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name "$APK_FILENAME" | sort | awk 'NR==1')
   if [[ -z "$DOWNLOADED_APK" ]]; then
     echo "⚠️  APK named '$APK_FILENAME' not found — falling back to first available APK."
-    DOWNLOADED_APK=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.apk' | sort | head -n 1)
+    DOWNLOADED_APK=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.apk' | sort | awk 'NR==1')
   fi
 else
-  DOWNLOADED_APK=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.apk' | sort | head -n 1)
+  DOWNLOADED_APK=$(find "$RELEASE_DOWNLOAD_DIR" -maxdepth 1 -name '*.apk' | sort | awk 'NR==1')
 fi
 if [[ -z "$DOWNLOADED_APK" ]]; then
   echo "❌ No APK file found in $RELEASE_DOWNLOAD_DIR after download."
