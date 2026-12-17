@@ -124,13 +124,18 @@ jobs:
         if: ${{ fromJSON(github.event.inputs.params).node != '' }}
         with:
           node-version: ${{ fromJSON(github.event.inputs.params).node }}
-      # - name: Cache Node Modules
-      #   uses: actions/cache@v4
-      #   with:
-      #     path: input/node_modules
-      #     key: ${{ runner.os }}-node-modules-${{ fromJSON(github.event.inputs.params).projectid }}-${{ fromJSON(github.event.inputs.params).branch }}-${{ hashFiles('input/yarn.lock', 'input/package-lock.json', 'input/pnpm-lock.yaml') }}
-      #     restore-keys: |
-      #       ${{ runner.os }}-node-modules-${{ fromJSON(github.event.inputs.params).projectid }}-${{ fromJSON(github.event.inputs.params).branch }}-
+      - name: Cache Node Modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            input/node_modules
+            ~/Library/Caches/Yarn
+            ~/Library/pnpm/store
+            ~/.npm
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-node-modules-${{ fromJSON(github.event.inputs.params).projectid }}-${{ fromJSON(github.event.inputs.params).branch }}-${{ hashFiles('input/yarn.lock', 'input/package-lock.json', 'input/pnpm-lock.yaml', 'input/bun.lock', 'input/bun.lockb') }}
+          restore-keys: |
+            ${{ runner.os }}-node-modules-${{ fromJSON(github.event.inputs.params).projectid }}-${{ fromJSON(github.event.inputs.params).branch }}-
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.11
       - name: Start sccache server
@@ -140,6 +145,8 @@ jobs:
           sccache --start-server
           sccache --zero-stats
       - name: Install Dependencies
+        env:
+          NEXUS_NPM_REGISTRY: ${{ secrets.NEXUS_NPM_REGISTRY }}
         run: node scripts/install-dependencies.js
       - name: Run Custom Script (After Install)
         run: node scripts/run-custom-script.js --hook after_install

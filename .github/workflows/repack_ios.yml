@@ -78,6 +78,8 @@ jobs:
             ${{ runner.os }}-node-modules-${{ github.event.inputs.projectid }}-
 
       - name: Install Dependencies
+        env:
+          NEXUS_NPM_REGISTRY: ${{ secrets.NEXUS_NPM_REGISTRY }}
         run: node scripts/install-dependencies.js
 
       - name: Repack and Sign IPA

@@ -41,6 +41,10 @@ inputs:
     description: Cloudflare Zero Trust TCP tunnel hostname
     required: false
     default: ''
+  nexus_npm_registry:
+    description: Internal npm/Nexus registry URL for lockfile mirror matching
+    required: false
+    default: ''
 
 outputs:
   current-version:
@@ -101,11 +105,18 @@ runs:
     - name: Cache Node Modules
       uses: actions/cache@v4
       with:
-        path: input/node_modules
+        path: |
+          input/node_modules
+          ~/Library/Caches/Yarn
+          ~/Library/pnpm/store
+          ~/.npm
+          ~/.bun/install/cache
         key: ${{ runner.os }}-node-modules-${{ fromJSON(inputs.params).projectid }}-${{ hashFiles('input/yarn.lock', 'input/package-lock.json', 'input/pnpm-lock.yaml', 'input/bun.lock', 'input/bun.lockb') }}
         restore-keys: |
           ${{ runner.os }}-node-modules-${{ fromJSON(inputs.params).projectid }}-
 
     - name: Install Dependencies
       shell: bash
+      env:
+        NEXUS_NPM_REGISTRY: ${{ inputs.nexus_npm_registry }}
       run: node scripts/install-dependencies.js

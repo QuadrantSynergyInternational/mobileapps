@@ -4,5 +4,11 @@
   "localHost": "127.0.0.1",
   "localPort": 3128,
   "protocol": "http",
-  "readyTimeoutMs": 15000
+  "readyTimeoutMs": 15000,
+  "npmMirror": {
+    "enabled": true,
+    "upstreamRegistry": "https://registry.yarnpkg.com",
+    "sourceRegistries": [],
+    "timeoutMs": 30000
+  }
 }

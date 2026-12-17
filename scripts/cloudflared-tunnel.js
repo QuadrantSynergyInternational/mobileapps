@@ -12,6 +12,33 @@ const SUPPORTED_PROTOCOLS = new Set(['http', 'https', 'socks5', 'socks5h']);
 const CLOUDFLARED_RELEASE_BASE =
   'https://github.com/cloudflare/cloudflared/releases/latest/download';
 
+const DEFAULT_NPM_MIRROR_CONFIG = {
+  enabled: true,
+  upstreamRegistry: 'https://registry.yarnpkg.com',
+  sourceRegistries: [],
+  timeoutMs: 30000,
+};
+
+function normalizeNpmMirrorConfig(rawMirror) {
+  const mirror = rawMirror && typeof rawMirror === 'object' && !Array.isArray(rawMirror) ? rawMirror : {};
+  const sourceRegistries = Array.isArray(mirror.sourceRegistries)
+    ? mirror.sourceRegistries.map((item) => String(item || '').trim().replace(/\/+$/, '')).filter(Boolean)
+    : [];
+
+  return {
+    enabled: mirror.enabled !== false,
+    upstreamRegistry:
+      typeof mirror.upstreamRegistry === 'string' && mirror.upstreamRegistry.trim()
+        ? mirror.upstreamRegistry.trim().replace(/\/+$/, '')
+        : DEFAULT_NPM_MIRROR_CONFIG.upstreamRegistry,
+    sourceRegistries,
+    timeoutMs:
+      Number.isInteger(mirror.timeoutMs) && mirror.timeoutMs > 0
+        ? mirror.timeoutMs
+        : DEFAULT_NPM_MIRROR_CONFIG.timeoutMs,
+  };
+}
+
 function loadCloudflaredConfig(configPath = DEFAULT_CONFIG_PATH) {
   const defaults = {
     enabled: true,
@@ -20,6 +47,10 @@ function loadCloudflaredConfig(configPath = DEFAULT_CONFIG_PATH) {
     localPort: 0,
     protocol: 'http',
     readyTimeoutMs: DEFAULT_READY_TIMEOUT_MS,
+    npmMirror: {
+      ...DEFAULT_NPM_MIRROR_CONFIG,
+      sourceRegistries: [...DEFAULT_NPM_MIRROR_CONFIG.sourceRegistries],
+    },
   };
 
   if (!fs.existsSync(configPath)) {
@@ -60,6 +91,7 @@ function loadCloudflaredConfig(configPath = DEFAULT_CONFIG_PATH) {
       Number.isInteger(parsed.readyTimeoutMs) && parsed.readyTimeoutMs > 0
         ? parsed.readyTimeoutMs
         : defaults.readyTimeoutMs,
+    npmMirror: normalizeNpmMirrorConfig(parsed.npmMirror),
   };
 }
 

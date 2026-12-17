@@ -2,8 +2,10 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { spawnSync } = require('child_process');
-const { parseCliArgs } = require('./ci-helper');
+const { spawn, spawnSync } = require('child_process');
+const { parseCliArgs, maskValue } = require('./ci-helper');
+const { loadCloudflaredConfig } = require('./cloudflared-tunnel');
+const { loadLockfileTarballs, startNpmMirrorProxy } = require('./npm-mirror-proxy');
 
 const SUPPORTED_MANAGERS = new Set(['pnpm', 'bun', 'yarn', 'npm']);
 const MARKER_RULES = [
@@ -219,10 +221,21 @@ function resolveEnvProxy(env = {}) {
   return { httpProxy, httpsProxy, anyProxy: httpsProxy || httpProxy };
 }
 
+function runSpawnAsync(cmd, args, opts) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      ...opts,
+      shell: process.platform === 'win32',
+    });
+    child.once('error', (error) => resolve({ status: 1, error }));
+    child.once('close', (status) => resolve({ status: status ?? 1 }));
+  });
+}
+
 function buildInstallArgs(manager, env, yarnV1) {
   const { httpProxy, httpsProxy } = resolveEnvProxy(env);
   if (manager === 'yarn' && yarnV1) {
-    const args = ['install'];
+    const args = ['install', '--prefer-offline', '--network-timeout', '300000'];
     if (isHttpProxyUrl(httpProxy)) {
       args.push('--proxy', httpProxy);
     }
@@ -234,7 +247,25 @@ function buildInstallArgs(manager, env, yarnV1) {
   return ['install'];
 }
 
-function buildInstallEnv(baseEnv, manager) {
+function buildInstallEnv(baseEnv, manager, overrideProxyUrl = '') {
+  if (overrideProxyUrl) {
+    const nextEnv = {
+      ...baseEnv,
+      HTTP_PROXY: overrideProxyUrl,
+      HTTPS_PROXY: overrideProxyUrl,
+      http_proxy: overrideProxyUrl,
+      https_proxy: overrideProxyUrl,
+    };
+    if (manager === 'yarn') {
+      nextEnv.YARN_HTTP_PROXY = overrideProxyUrl;
+      nextEnv.YARN_HTTPS_PROXY = overrideProxyUrl;
+    } else if (manager === 'npm' || manager === 'pnpm') {
+      nextEnv.npm_config_proxy = overrideProxyUrl;
+      nextEnv.npm_config_https_proxy = overrideProxyUrl;
+    }
+    return nextEnv;
+  }
+
   const { httpProxy, httpsProxy, anyProxy } = resolveEnvProxy(baseEnv);
   if (!anyProxy) {
     return { ...baseEnv };
@@ -269,12 +300,67 @@ function prepareManagerEnv(detected, env) {
   return env;
 }
 
-function installDependencies(
+function resolveMirrorConfig(baseMirrorConfig, env = {}) {
+  const base = baseMirrorConfig || {};
+  const envRaw = String(env.NEXUS_NPM_REGISTRY || '').trim();
+  const envRegistries = envRaw
+    ? envRaw
+        .split(/[\s,]+/)
+        .map((item) => item.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    : [];
+
+  for (const reg of envRegistries) {
+    maskValue(reg);
+  }
+
+  const configRegistries = Array.isArray(base.sourceRegistries) ? base.sourceRegistries : [];
+  const mergedRegistries = [...new Set([...envRegistries, ...configRegistries])];
+
+  return {
+    ...base,
+    sourceRegistries: mergedRegistries,
+  };
+}
+
+async function maybeStartNpmMirror(targetDir, manager, preparedEnv, mirrorConfig) {
+  const resolvedMirror = resolveMirrorConfig(mirrorConfig, preparedEnv);
+  if (!SUPPORTED_MANAGERS.has(manager) || !resolvedMirror || resolvedMirror.enabled === false) {
+    return null;
+  }
+
+  const { anyProxy } = resolveEnvProxy(preparedEnv);
+  if (anyProxy && !isHttpProxyUrl(anyProxy)) {
+    return null;
+  }
+
+  const tarballMap = loadLockfileTarballs(targetDir, manager, resolvedMirror.sourceRegistries);
+  if (tarballMap.size === 0) {
+    return null;
+  }
+
+  const mirror = await startNpmMirrorProxy({
+    tarballMap,
+    upstreamProxyUrl: anyProxy,
+    upstreamRegistry: resolvedMirror.upstreamRegistry,
+    timeoutMs: resolvedMirror.timeoutMs,
+  });
+
+  console.log(
+    `[install-dependencies] Started local npm mirror proxy for ${tarballMap.size} lockfile tarballs.`
+  );
+  return mirror;
+}
+
+async function installDependencies(
   targetDir,
   {
     env = process.env,
-    runSpawn = spawnSync,
+    runSpawn = runSpawnAsync,
+    runSync = spawnSync,
     prepareManager = prepareManagerEnv,
+    mirrorConfig,
+    startMirror = maybeStartNpmMirror,
   } = {}
 ) {
   const detected = detectPackageManager(targetDir);
@@ -284,37 +370,57 @@ function installDependencies(
   );
 
   const preparedEnv = prepareManager(detected, { ...env });
-  const yarnV1 = isYarnV1(detected, preparedEnv, runSpawn);
-  const installEnv = buildInstallEnv(preparedEnv, detected.manager);
-  const installArgs = buildInstallArgs(detected.manager, installEnv, yarnV1);
+  const yarnV1 = isYarnV1(detected, preparedEnv, runSync);
+  const resolvedMirrorConfig = mirrorConfig || loadCloudflaredConfig().npmMirror;
+  const mirror = await startMirror(targetDir, detected.manager, preparedEnv, resolvedMirrorConfig);
 
-  const installRes = runSpawn(detected.manager, installArgs, {
-    cwd: targetDir,
-    stdio: 'inherit',
-    env: installEnv,
-  });
-
-  if (installRes.error) {
-    const err = new Error(
-      `Failed to run "${detected.manager} install": ${installRes.error.message}`
+  try {
+    const installEnv = buildInstallEnv(
+      preparedEnv,
+      detected.manager,
+      mirror ? mirror.proxyUrl : ''
     );
-    err.exitCode = 1;
-    throw err;
-  }
-  if (installRes.status !== 0) {
-    const err = new Error(`"${detected.manager} install" exited with status ${installRes.status}.`);
-    err.exitCode = installRes.status || 1;
-    throw err;
-  }
+    const installArgs = buildInstallArgs(detected.manager, installEnv, yarnV1);
 
-  return {
-    manager: detected.manager,
-    args: installArgs,
-    env: installEnv,
-  };
+    const installRes = await runSpawn(detected.manager, installArgs, {
+      cwd: targetDir,
+      stdio: 'inherit',
+      env: installEnv,
+    });
+
+    if (installRes.error) {
+      const err = new Error(
+        `Failed to run "${detected.manager} install": ${installRes.error.message}`
+      );
+      err.exitCode = 1;
+      throw err;
+    }
+    if (installRes.status !== 0) {
+      const err = new Error(`"${detected.manager} install" exited with status ${installRes.status}.`);
+      err.exitCode = installRes.status || 1;
+      throw err;
+    }
+
+    if (mirror && mirror.stats) {
+      console.log(
+        `[install-dependencies] Mirror stats: ${mirror.stats.publicHits} public verified, ${mirror.stats.upstreamFallbacks} upstream fallback, ${mirror.stats.passthrough} passthrough.`
+      );
+    }
+
+    return {
+      manager: detected.manager,
+      args: installArgs,
+      env: installEnv,
+      mirrorStats: mirror ? mirror.stats : null,
+    };
+  } finally {
+    if (mirror) {
+      await mirror.close();
+    }
+  }
 }
 
-function main() {
+async function main() {
   const args = parseCliArgs();
   const explicitDir = args.dir || args.target;
   const cwd = process.cwd();
@@ -325,16 +431,14 @@ function main() {
       ? inputDir
       : cwd;
 
-  installDependencies(targetDir);
+  await installDependencies(targetDir);
 }
 
 if (require.main === module) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     console.error(`[install-dependencies] ${err.message}`);
     process.exit(err.exitCode || 1);
-  }
+  });
 }
 
 module.exports = {

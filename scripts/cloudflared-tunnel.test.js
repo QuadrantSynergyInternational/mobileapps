@@ -20,6 +20,8 @@ describe('cloudflared-tunnel', () => {
     assert.equal(repoCfg.enabled, true);
     assert.equal(repoCfg.localHost, '127.0.0.1');
     assert.equal(repoCfg.protocol, 'http');
+    assert.equal(repoCfg.npmMirror.enabled, true);
+    assert.equal(repoCfg.npmMirror.upstreamRegistry, 'https://registry.yarnpkg.com');
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-cfg-'));
     try {
