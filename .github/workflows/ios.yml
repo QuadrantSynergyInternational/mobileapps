@@ -249,6 +249,69 @@ jobs:
           export-options: |
             ./export.plist
             ./provision/${{ fromJSON(github.event.inputs.params).projectid }}/${{ fromJSON(github.event.inputs.params).provisionfile != '' && fromJSON(github.event.inputs.params).provisionfile || fromJSON(github.event.inputs.params).branch }}.plist
+      - name: Build Simulator App
+        if: ${{ fromJSON(github.event.inputs.params).ios_build_simulator == true || fromJSON(github.event.inputs.params).ios_build_simulator == 'true' }}
+        working-directory: input
+        env:
+          PROJECT_PATH: ${{ fromJSON(github.event.inputs.params).projectpath }}
+          PROJECT_WORKSPACE: ${{ fromJSON(github.event.inputs.params).projectworkspace }}
+          SCHEME: ${{ fromJSON(github.event.inputs.params).scheme }}
+          CONFIGURATION: ${{ fromJSON(github.event.inputs.params).configuration }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PROJECT_WORKSPACE" ] && [ -e "$PROJECT_WORKSPACE" ]; then
+            build_target=(-workspace "$PROJECT_WORKSPACE")
+          elif [ -n "$PROJECT_PATH" ] && [ -e "$PROJECT_PATH" ]; then
+            build_target=(-project "$PROJECT_PATH")
+          else
+            echo "Neither workspace ($PROJECT_WORKSPACE) nor project ($PROJECT_PATH) was found in input/" >&2
+            exit 1
+          fi
+
+          derived_data="${RUNNER_TEMP}/sim-derived-data"
+          rm -rf "$derived_data"
+
+          xcodebuild \
+            "${build_target[@]}" \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$derived_data" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+          build_settings=$(xcodebuild \
+            "${build_target[@]}" \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$derived_data" \
+            -showBuildSettings)
+          target_build_dir=$(printf '%s\n' "$build_settings" | awk -F ' = ' '/^[[:space:]]*TARGET_BUILD_DIR = / {print $2; exit}')
+          full_product_name=$(printf '%s\n' "$build_settings" | awk -F ' = ' '/^[[:space:]]*FULL_PRODUCT_NAME = / {print $2; exit}')
+
+          app_path=""
+          if [ -n "$target_build_dir" ] && [ -n "$full_product_name" ] && [ -d "${target_build_dir}/${full_product_name}" ]; then
+            app_path="${target_build_dir}/${full_product_name}"
+          else
+            app_path=$(find "${derived_data}/Build/Products" -maxdepth 2 -name "*.app" -type d | head -n 1 || true)
+          fi
+
+          if [ -z "$app_path" ] || [ ! -d "$app_path" ]; then
+            echo "No simulator .app bundle was produced" >&2
+            exit 1
+          fi
+
+          sim_zip="${GITHUB_WORKSPACE}/output-${CONFIGURATION}-simulator.app.zip"
+          rm -f "$sim_zip"
+          ditto -c -k --keepParent "$app_path" "$sim_zip"
+          echo "Packaged simulator app: $sim_zip (from $app_path)"
       - name: Run Custom Script (After IPA Build)
         run: node scripts/run-custom-script.js --hook after_build
       - name: Name IPA assets uniquely
@@ -256,6 +319,7 @@ jobs:
         env:
           CONFIGURATION: ${{ fromJSON(github.event.inputs.params).configuration }}
           SUFFIX: ${{ fromJSON(github.event.inputs.params).artifactSuffix }}
+          SIMULATOR_ENABLED: ${{ fromJSON(github.event.inputs.params).ios_build_simulator == true || fromJSON(github.event.inputs.params).ios_build_simulator == 'true' }}
         run: |
           set -euo pipefail
           src_ipa="output-${CONFIGURATION}.ipa"
@@ -268,6 +332,17 @@ jobs:
           [ "$src_ipa" != "$ipa_name" ] && mv "$src_ipa" "$ipa_name"
           echo "ipa=$ipa_name" >> "$GITHUB_OUTPUT"
           release_files="$ipa_name"
+          sim_src="output-${CONFIGURATION}-simulator.app.zip"
+          if [ "$SIMULATOR_ENABLED" = "true" ] && [ ! -f "$sim_src" ]; then
+            echo "Simulator build was enabled, but no .app.zip was produced ($sim_src not found)" >&2
+            exit 1
+          fi
+          if [ -f "$sim_src" ]; then
+            sim_name="output-${CONFIGURATION}-simulator${suffix_tag}.app.zip"
+            [ "$sim_src" != "$sim_name" ] && mv "$sim_src" "$sim_name"
+            echo "simulator_app=$sim_name" >> "$GITHUB_OUTPUT"
+            release_files="${release_files}"$'\n'"${sim_name}"
+          fi
           if [ -f manifest.plist ]; then
             manifest_name="manifest${suffix_tag}.plist"
             [ "manifest.plist" != "$manifest_name" ] && mv manifest.plist "$manifest_name"
