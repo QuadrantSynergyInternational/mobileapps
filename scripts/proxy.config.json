@@ -1,0 +1,24 @@
+{
+  "enabled": false,
+  "country": "Indonesia",
+  "sources": [
+    {
+      "protocol": "http",
+      "url": "https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/Stable/country/Indonesia/http.txt"
+    },
+    {
+      "protocol": "https",
+      "url": "https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/Stable/country/Indonesia/https.txt"
+    }
+  ],
+  "probeTimeoutMs": 5000,
+  "probeConcurrency": 10,
+  "maxAttempts": 10,
+  "probeUrl": "",
+  "registryProbeUrls": {
+    "yarn": "https://registry.yarnpkg.com",
+    "npm": "https://registry.npmjs.org",
+    "pnpm": "https://registry.npmjs.org",
+    "bun": "https://registry.npmjs.org"
+  }
+}

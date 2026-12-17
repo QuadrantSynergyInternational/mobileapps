@@ -4,6 +4,13 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 const { parseCliArgs } = require('./ci-helper');
+const {
+  DEFAULT_REGISTRY_PROBE_URLS,
+  loadProxyConfig,
+  resolveStableProxies,
+  selectAttemptProxies,
+  applyProxyEnv,
+} = require('./proxy-helper');
 
 const SUPPORTED_MANAGERS = new Set(['pnpm', 'bun', 'yarn', 'npm']);
 const MARKER_RULES = [
@@ -188,36 +195,149 @@ function ensureBun(version, env) {
   return nextEnv;
 }
 
-function installDependencies(targetDir) {
+function getRegistryUrlForManager(manager, registryProbeUrls = DEFAULT_REGISTRY_PROBE_URLS) {
+  const key = String(manager || '').toLowerCase();
+  if (registryProbeUrls && typeof registryProbeUrls[key] === 'string' && registryProbeUrls[key]) {
+    return registryProbeUrls[key];
+  }
+  return DEFAULT_REGISTRY_PROBE_URLS[key] || DEFAULT_REGISTRY_PROBE_URLS.npm;
+}
+
+function isYarnV1(detected, env, runSpawn = spawnSync) {
+  if (detected.manager !== 'yarn') return false;
+  if (detected.version) {
+    const major = parseInt(String(detected.version).split('.')[0], 10);
+    return Number.isNaN(major) ? true : major === 1;
+  }
+
+  const verRes = runSpawn('yarn', ['--version'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env,
+  });
+  if (verRes && verRes.status === 0 && typeof verRes.stdout === 'string') {
+    const major = parseInt(verRes.stdout.trim().split('.')[0], 10);
+    if (!Number.isNaN(major)) {
+      return major === 1;
+    }
+  }
+  return true;
+}
+
+function buildInstallArgs(manager, proxyUrl, yarnV1) {
+  if (proxyUrl && manager === 'yarn' && yarnV1) {
+    return ['install', '--proxy', proxyUrl, '--https-proxy', proxyUrl];
+  }
+  return ['install'];
+}
+
+function buildInstallEnv(baseEnv, manager, proxyUrl) {
+  if (!proxyUrl) {
+    return { ...baseEnv };
+  }
+
+  let extraVars = {};
+  if (manager === 'yarn') {
+    extraVars = {
+      YARN_HTTP_PROXY: proxyUrl,
+      YARN_HTTPS_PROXY: proxyUrl,
+    };
+  } else if (manager === 'npm' || manager === 'pnpm') {
+    extraVars = {
+      npm_config_proxy: proxyUrl,
+      npm_config_https_proxy: proxyUrl,
+    };
+  }
+
+  return applyProxyEnv(baseEnv, proxyUrl, extraVars);
+}
+
+function prepareManagerEnv(detected, env) {
+  if (detected.manager === 'bun') {
+    return ensureBun(detected.version, env);
+  }
+  if (detected.manager === 'yarn' || detected.manager === 'pnpm') {
+    return ensureCorepackManager(detected.manager, detected.version, env);
+  }
+  return env;
+}
+
+async function installDependencies(
+  targetDir,
+  {
+    env = process.env,
+    runSpawn = spawnSync,
+    prepareManager = prepareManagerEnv,
+    proxyConfig,
+    proxyConfigPath,
+    resolveProxy = resolveStableProxies,
+  } = {}
+) {
   const detected = detectPackageManager(targetDir);
   const specLabel = detected.rawSpec || detected.manager;
   console.log(
     `[install-dependencies] Using "${specLabel}" (detected from ${detected.source}) in ${targetDir}`
   );
 
-  let env = { ...process.env };
-  if (detected.manager === 'bun') {
-    env = ensureBun(detected.version, env);
-  } else if (detected.manager === 'yarn' || detected.manager === 'pnpm') {
-    env = ensureCorepackManager(detected.manager, detected.version, env);
-  }
-
-  const installRes = spawnSync(detected.manager, ['install'], {
-    cwd: targetDir,
-    stdio: 'inherit',
-    env,
+  const resolvedProxyConfig = proxyConfig || loadProxyConfig(proxyConfigPath);
+  const proxyInfo = await resolveProxy({
+    targetUrl: getRegistryUrlForManager(detected.manager, resolvedProxyConfig.registryProbeUrls),
+    config: resolvedProxyConfig,
+    configPath: proxyConfigPath,
   });
+  const proxyCandidates = selectAttemptProxies(proxyInfo);
 
-  if (installRes.error) {
-    console.error(`[install-dependencies] Failed to run "${detected.manager} install": ${installRes.error.message}`);
-    process.exit(1);
+  const initialEnv = proxyCandidates[0]
+    ? buildInstallEnv(env, detected.manager, proxyCandidates[0])
+    : { ...env };
+  const preparedEnv = prepareManager(detected, initialEnv);
+  const yarnV1 = isYarnV1(detected, preparedEnv, runSpawn);
+
+  let lastError = null;
+  let lastStatus = 1;
+
+  for (const proxyUrl of proxyCandidates) {
+    const installEnv = buildInstallEnv(preparedEnv, detected.manager, proxyUrl);
+    const installArgs = buildInstallArgs(detected.manager, proxyUrl, yarnV1);
+
+    if (proxyUrl) {
+      console.log(
+        `[install-dependencies] Running "${detected.manager} ${installArgs.join(' ')}" via proxy "${proxyUrl}"...`
+      );
+    }
+
+    const installRes = runSpawn(detected.manager, installArgs, {
+      cwd: targetDir,
+      stdio: 'inherit',
+      env: installEnv,
+    });
+
+    if (!installRes.error && installRes.status === 0) {
+      return {
+        manager: detected.manager,
+        proxyUrl,
+        args: installArgs,
+      };
+    }
+
+    if (installRes.error) {
+      lastError = new Error(
+        `Failed to run "${detected.manager} install": ${installRes.error.message}`
+      );
+      lastStatus = 1;
+    } else {
+      lastStatus = installRes.status || 1;
+      lastError = new Error(
+        `"${detected.manager} install" exited with status ${lastStatus}.`
+      );
+    }
+    lastError.exitCode = lastStatus;
   }
-  if (installRes.status !== 0) {
-    process.exit(installRes.status || 1);
-  }
+
+  throw lastError;
 }
 
-function main() {
+async function main() {
   const args = parseCliArgs();
   const explicitDir = args.dir || args.target;
   const cwd = process.cwd();
@@ -228,15 +348,23 @@ function main() {
       ? inputDir
       : cwd;
 
-  installDependencies(targetDir);
+  await installDependencies(targetDir);
 }
 
 if (require.main === module) {
-  main();
+  main().catch((err) => {
+    console.error(`[install-dependencies] ${err.message}`);
+    process.exit(err.exitCode || 1);
+  });
 }
 
 module.exports = {
   parsePackageManagerField,
   detectPackageManager,
+  getRegistryUrlForManager,
+  isYarnV1,
+  buildInstallArgs,
+  buildInstallEnv,
+  installDependencies,
 };
 
