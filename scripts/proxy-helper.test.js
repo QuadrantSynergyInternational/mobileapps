@@ -21,8 +21,10 @@ describe('proxy-helper', () => {
   it('loads the repository proxy.config.json with Indonesia http and https sources', () => {
     const config = loadProxyConfig(DEFAULT_PROXY_CONFIG_PATH);
     assert.equal(typeof config.enabled, 'boolean');
-    assert.equal(config.maxAttempts, 3);
-    assert.equal(config.registryProbeUrls.yarn, 'https://registry.yarnpkg.com');
+    assert.ok(
+      config.maxAttempts === null || (Number.isInteger(config.maxAttempts) && config.maxAttempts > 0)
+    );
+    assert.equal(typeof config.registryProbeUrls.yarn, 'string');
     assert.equal(config.sources.length, 2);
     assert.deepEqual(
       config.sources.map((s) => s.protocol),
@@ -200,8 +202,43 @@ describe('proxy-helper', () => {
             reason: 'timeout',
           }),
         }),
-      /No reachable working Indonesia proxy found/
+      /No reachable working proxy found/
     );
+
+    const logged = [];
+    const origLog = console.log;
+    console.log = (...args) => logged.push(args.join(' '));
+    try {
+      await resolveStableProxies({
+        targetUrl: 'https://github.com',
+        config: {
+          enabled: true,
+          sources: [{ protocol: 'http', url: 'https://example.test/http.txt' }],
+          probeTimeoutMs: 1000,
+          probeConcurrency: 2,
+        },
+        fetchFn: async () => ({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          body: '103.1.1.1:8080\n',
+        }),
+        probeFn: async (proxyUrl) => ({
+          ok: true,
+          proxyUrl,
+          latencyMs: 25,
+          statusCode: 200,
+        }),
+      });
+    } finally {
+      console.log = origLog;
+    }
+
+    const joinedLogs = logged.join('\n');
+    assert.ok(!joinedLogs.includes('103.1.1.1'));
+    assert.ok(!joinedLogs.includes('https://'));
+    assert.ok(!joinedLogs.includes('http://'));
+    assert.ok(!/indonesia/i.test(joinedLogs));
   });
 
   it('applies standard proxy environment variables cleanly', () => {

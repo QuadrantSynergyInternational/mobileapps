@@ -166,7 +166,7 @@ async function fetchProxyCandidates(sources = DEFAULT_SOURCES, { fetchFn = httpR
       const res = await fetchFn(source.url, { method: 'GET' });
       if (!res || !res.ok) {
         const status = res ? `${res.status} ${res.statusText}`.trim() : 'no response';
-        throw new Error(`HTTP ${status} from ${source.url}`);
+        throw new Error(`HTTP ${status} from ${source.protocol || 'proxy'} source`);
       }
       return parseProxyList(res.body, source.protocol || 'http');
     })
@@ -399,12 +399,10 @@ async function resolveStableProxies({
     throw new Error('Proxy target URL is required when proxy is enabled.');
   }
 
-  console.log(`[proxy] Proxy enabled in config; fetching Indonesia proxy list...`);
+  console.log('[proxy] Proxy enabled in config; fetching proxy list...');
   const candidates = await fetchProxyCandidates(resolvedConfig.sources, { fetchFn });
 
-  console.log(
-    `[proxy] Probing ${candidates.length} Indonesia proxy candidates against ${effectiveTarget}...`
-  );
+  console.log(`[proxy] Probing ${candidates.length} proxy candidates...`);
   const working = await probeProxies(candidates, effectiveTarget, {
     timeoutMs: resolvedConfig.probeTimeoutMs,
     concurrency: resolvedConfig.probeConcurrency,
@@ -413,13 +411,13 @@ async function resolveStableProxies({
 
   if (working.length === 0) {
     throw new Error(
-      `No reachable working Indonesia proxy found (tested ${candidates.length} candidates against ${effectiveTarget}).`
+      `No reachable working proxy found (tested ${candidates.length} candidates).`
     );
   }
 
   const best = working[0];
   console.log(
-    `[proxy] Selected ${best.proxyUrl} (${best.latencyMs}ms; ${working.length}/${candidates.length} reachable).`
+    `[proxy] Selected working proxy (${best.latencyMs}ms; ${working.length}/${candidates.length} reachable).`
   );
 
   return {

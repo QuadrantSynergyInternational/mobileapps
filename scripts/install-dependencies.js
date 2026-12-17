@@ -296,13 +296,14 @@ async function installDependencies(
   let lastError = null;
   let lastStatus = 1;
 
-  for (const proxyUrl of proxyCandidates) {
+  for (let i = 0; i < proxyCandidates.length; i += 1) {
+    const proxyUrl = proxyCandidates[i];
     const installEnv = buildInstallEnv(preparedEnv, detected.manager, proxyUrl);
     const installArgs = buildInstallArgs(detected.manager, proxyUrl, yarnV1);
 
     if (proxyUrl) {
       console.log(
-        `[install-dependencies] Running "${detected.manager} ${installArgs.join(' ')}" via proxy "${proxyUrl}"...`
+        `[install-dependencies] Running "${detected.manager} install" via proxy (attempt ${i + 1}/${proxyCandidates.length})...`
       );
     }
 

@@ -169,7 +169,8 @@ async function cloneRepo({
   let activeProxy = null;
   let cloned = false;
 
-  for (const proxyUrl of proxyCandidates) {
+  for (let i = 0; i < proxyCandidates.length; i += 1) {
+    const proxyUrl = proxyCandidates[i];
     const proxyArgs = proxyUrl ? ['-c', `http.proxy=${proxyUrl}`] : [];
     const gitEnv = proxyUrl ? applyProxyEnv(baseGitEnv, proxyUrl) : baseGitEnv;
     const gitArgs = [
@@ -185,7 +186,7 @@ async function cloneRepo({
     ];
 
     if (proxyUrl) {
-      console.log(`[clone-repo] Cloning via proxy "${proxyUrl}"...`);
+      console.log(`[clone-repo] Cloning via proxy (attempt ${i + 1}/${proxyCandidates.length})...`);
     }
 
     try {
