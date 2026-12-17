@@ -122,14 +122,14 @@ describe('clone-repo', () => {
     ]);
   });
 
-  it('clones private GitHub repo and fetches target commit using scoped auth args', async () => {
+  it('clones private GitHub repo, forwards tunnel proxy env vars, and fetches target commit', () => {
     const calls = [];
     const logged = [];
     const origLog = console.log;
     console.log = (...args) => logged.push(args.join(' '));
 
     try {
-      await cloneRepo({
+      cloneRepo({
         params: {
           repo: 'git@github.com:acme/private-app.git',
           branch: 'main',
@@ -137,8 +137,9 @@ describe('clone-repo', () => {
         },
         env: {
           GH_PAT: 'ghp_dummy_github_pat',
+          HTTP_PROXY: 'http://127.0.0.1:45678',
+          HTTPS_PROXY: 'http://127.0.0.1:45678',
         },
-        proxyConfig: { enabled: false },
         runGit: (cmd, args, opts) => {
           calls.push({ cmd, args, opts });
           if (args.includes('rev-parse')) {
@@ -166,18 +167,17 @@ describe('clone-repo', () => {
       'input',
     ]);
     assert.equal(calls[0].opts.env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(calls[0].opts.env.HTTPS_PROXY, 'http://127.0.0.1:45678');
 
     assert.ok(calls[2].args.includes('fetch'));
     assert.ok(calls[2].args.includes('deadbeef1234'));
-    assert.ok(
-      calls[2].args.some((arg) => arg.startsWith('http.https://github.com/.extraheader=Authorization: Basic '))
-    );
+    assert.equal(calls[2].opts.env.HTTP_PROXY, 'http://127.0.0.1:45678');
     assert.deepEqual(calls[3].args, ['-C', 'input', 'checkout', 'deadbeef1234']);
     assert.ok(logged.includes('::add-mask::ghp_dummy_github_pat'));
   });
 
-  it('throws a helpful hint when cloning a GitHub repo fails without a token', async () => {
-    await assert.rejects(
+  it('throws a helpful hint when cloning a GitHub repo fails without a token', () => {
+    assert.throws(
       () =>
         cloneRepo({
           params: {
@@ -185,90 +185,11 @@ describe('clone-repo', () => {
             branch: 'main',
           },
           env: {},
-          proxyConfig: { enabled: false },
           runGit: () => {
             throw new Error('Authentication failed');
           },
         }),
       /No GitHub token \(GH_PAT \/ GH_TOKEN \/ GITHUB_TOKEN\) was found/
     );
-  });
-
-  it('passes stable proxy config and env to git clone and fetch and rotates proxies on failure', async () => {
-    const calls = [];
-    let cloneAttempt = 0;
-    let fetchAttempt = 0;
-
-    await cloneRepo({
-      params: {
-        repo: 'https://github.com/acme/public-app.git',
-        branch: 'main',
-        commit_hash: 'abcdef123456',
-      },
-      env: {},
-      resolveProxy: async ({ targetUrl }) => {
-        assert.equal(targetUrl, 'https://github.com');
-        return {
-          primary: 'http://103.1.1.1:8080',
-          proxies: ['http://103.1.1.1:8080', 'http://103.2.2.2:8080'],
-          maxAttempts: 2,
-        };
-      },
-      runGit: (cmd, args, opts) => {
-        calls.push({ cmd, args, opts });
-        if (args.includes('clone')) {
-          cloneAttempt += 1;
-          if (cloneAttempt === 1) {
-            throw new Error('Proxy connection reset');
-          }
-        }
-        if (args.includes('fetch')) {
-          fetchAttempt += 1;
-          if (fetchAttempt === 1) {
-            throw new Error('Proxy fetch dropped');
-          }
-        }
-        if (args.includes('rev-parse')) {
-          return '000000000000\n';
-        }
-        return '';
-      },
-    });
-
-    assert.equal(calls.length, 6);
-    assert.deepEqual(calls[0].args.slice(0, 3), ['-c', 'http.proxy=http://103.1.1.1:8080', 'clone']);
-    assert.equal(calls[0].opts.env.HTTPS_PROXY, 'http://103.1.1.1:8080');
-
-    assert.deepEqual(calls[1].args.slice(0, 3), ['-c', 'http.proxy=http://103.2.2.2:8080', 'clone']);
-    assert.equal(calls[1].opts.env.HTTPS_PROXY, 'http://103.2.2.2:8080');
-
-    assert.ok(calls[3].args.includes('fetch'));
-    assert.deepEqual(calls[3].args.slice(0, 2), ['-c', 'http.proxy=http://103.2.2.2:8080']);
-    assert.ok(calls[4].args.includes('fetch'));
-    assert.deepEqual(calls[4].args.slice(0, 2), ['-c', 'http.proxy=http://103.1.1.1:8080']);
-    assert.equal(calls[4].opts.env.HTTP_PROXY, 'http://103.1.1.1:8080');
-  });
-
-  it('fails immediately in strict proxy mode when no working proxy is reachable', async () => {
-    let gitCalled = false;
-    await assert.rejects(
-      () =>
-        cloneRepo({
-          params: {
-            repo: 'https://github.com/acme/public-app.git',
-            branch: 'main',
-          },
-          env: {},
-          resolveProxy: async () => {
-            throw new Error('No reachable working Indonesia proxy found');
-          },
-          runGit: () => {
-            gitCalled = true;
-            return '';
-          },
-        }),
-      /No reachable working Indonesia proxy found/
-    );
-    assert.equal(gitCalled, false);
   });
 });

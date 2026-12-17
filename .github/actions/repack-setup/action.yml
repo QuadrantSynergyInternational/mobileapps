@@ -29,6 +29,18 @@ inputs:
     description: GitHub Personal Access Token for private GitHub clone
     required: false
     default: ''
+  cf_client_id:
+    description: Cloudflare Access Service Token Client ID
+    required: false
+    default: ''
+  cf_client_secret:
+    description: Cloudflare Access Service Token Client Secret
+    required: false
+    default: ''
+  cf_tunnel_hostname:
+    description: Cloudflare Zero Trust TCP tunnel hostname
+    required: false
+    default: ''
 
 outputs:
   current-version:
@@ -41,6 +53,14 @@ runs:
     - name: Mask sensitive parameters
       shell: bash
       run: node scripts/mask-params.js
+
+    - name: Start Cloudflare Zero Trust Tunnel
+      shell: bash
+      env:
+        CF_CLIENT_ID: ${{ inputs.cf_client_id }}
+        CF_CLIENT_SECRET: ${{ inputs.cf_client_secret }}
+        CF_TUNNEL_HOSTNAME: ${{ inputs.cf_tunnel_hostname }}
+      run: node scripts/cloudflared-tunnel.js
 
     - name: Clone Source Repo
       shell: bash

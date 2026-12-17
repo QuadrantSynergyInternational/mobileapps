@@ -4,13 +4,6 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 const { parseCliArgs } = require('./ci-helper');
-const {
-  DEFAULT_REGISTRY_PROBE_URLS,
-  loadProxyConfig,
-  resolveStableProxies,
-  selectAttemptProxies,
-  applyProxyEnv,
-} = require('./proxy-helper');
 
 const SUPPORTED_MANAGERS = new Set(['pnpm', 'bun', 'yarn', 'npm']);
 const MARKER_RULES = [
@@ -195,14 +188,6 @@ function ensureBun(version, env) {
   return nextEnv;
 }
 
-function getRegistryUrlForManager(manager, registryProbeUrls = DEFAULT_REGISTRY_PROBE_URLS) {
-  const key = String(manager || '').toLowerCase();
-  if (registryProbeUrls && typeof registryProbeUrls[key] === 'string' && registryProbeUrls[key]) {
-    return registryProbeUrls[key];
-  }
-  return DEFAULT_REGISTRY_PROBE_URLS[key] || DEFAULT_REGISTRY_PROBE_URLS.npm;
-}
-
 function isYarnV1(detected, env, runSpawn = spawnSync) {
   if (detected.manager !== 'yarn') return false;
   if (detected.version) {
@@ -224,32 +209,54 @@ function isYarnV1(detected, env, runSpawn = spawnSync) {
   return true;
 }
 
-function buildInstallArgs(manager, proxyUrl, yarnV1) {
-  if (proxyUrl && manager === 'yarn' && yarnV1) {
-    return ['install', '--proxy', proxyUrl, '--https-proxy', proxyUrl];
+function isHttpProxyUrl(proxyUrl) {
+  return /^https?:\/\//i.test(String(proxyUrl || '').trim());
+}
+
+function resolveEnvProxy(env = {}) {
+  const httpProxy = String(env.HTTP_PROXY || env.http_proxy || '').trim();
+  const httpsProxy = String(env.HTTPS_PROXY || env.https_proxy || '').trim();
+  return { httpProxy, httpsProxy, anyProxy: httpsProxy || httpProxy };
+}
+
+function buildInstallArgs(manager, env, yarnV1) {
+  const { httpProxy, httpsProxy } = resolveEnvProxy(env);
+  if (manager === 'yarn' && yarnV1) {
+    const args = ['install'];
+    if (isHttpProxyUrl(httpProxy)) {
+      args.push('--proxy', httpProxy);
+    }
+    if (isHttpProxyUrl(httpsProxy || httpProxy)) {
+      args.push('--https-proxy', httpsProxy || httpProxy);
+    }
+    return args;
   }
   return ['install'];
 }
 
-function buildInstallEnv(baseEnv, manager, proxyUrl) {
-  if (!proxyUrl) {
+function buildInstallEnv(baseEnv, manager) {
+  const { httpProxy, httpsProxy, anyProxy } = resolveEnvProxy(baseEnv);
+  if (!anyProxy) {
     return { ...baseEnv };
   }
 
-  let extraVars = {};
+  const nextEnv = { ...baseEnv };
   if (manager === 'yarn') {
-    extraVars = {
-      YARN_HTTP_PROXY: proxyUrl,
-      YARN_HTTPS_PROXY: proxyUrl,
-    };
+    if (!nextEnv.YARN_HTTP_PROXY && (httpProxy || httpsProxy)) {
+      nextEnv.YARN_HTTP_PROXY = httpProxy || httpsProxy;
+    }
+    if (!nextEnv.YARN_HTTPS_PROXY && (httpsProxy || httpProxy)) {
+      nextEnv.YARN_HTTPS_PROXY = httpsProxy || httpProxy;
+    }
   } else if (manager === 'npm' || manager === 'pnpm') {
-    extraVars = {
-      npm_config_proxy: proxyUrl,
-      npm_config_https_proxy: proxyUrl,
-    };
+    if (!nextEnv.npm_config_proxy && (httpProxy || httpsProxy)) {
+      nextEnv.npm_config_proxy = httpProxy || httpsProxy;
+    }
+    if (!nextEnv.npm_config_https_proxy && (httpsProxy || httpProxy)) {
+      nextEnv.npm_config_https_proxy = httpsProxy || httpProxy;
+    }
   }
-
-  return applyProxyEnv(baseEnv, proxyUrl, extraVars);
+  return nextEnv;
 }
 
 function prepareManagerEnv(detected, env) {
@@ -262,15 +269,12 @@ function prepareManagerEnv(detected, env) {
   return env;
 }
 
-async function installDependencies(
+function installDependencies(
   targetDir,
   {
     env = process.env,
     runSpawn = spawnSync,
     prepareManager = prepareManagerEnv,
-    proxyConfig,
-    proxyConfigPath,
-    resolveProxy = resolveStableProxies,
   } = {}
 ) {
   const detected = detectPackageManager(targetDir);
@@ -279,66 +283,38 @@ async function installDependencies(
     `[install-dependencies] Using "${specLabel}" (detected from ${detected.source}) in ${targetDir}`
   );
 
-  const resolvedProxyConfig = proxyConfig || loadProxyConfig(proxyConfigPath);
-  const proxyInfo = await resolveProxy({
-    targetUrl: getRegistryUrlForManager(detected.manager, resolvedProxyConfig.registryProbeUrls),
-    config: resolvedProxyConfig,
-    configPath: proxyConfigPath,
-  });
-  const proxyCandidates = selectAttemptProxies(proxyInfo);
-
-  const initialEnv = proxyCandidates[0]
-    ? buildInstallEnv(env, detected.manager, proxyCandidates[0])
-    : { ...env };
-  const preparedEnv = prepareManager(detected, initialEnv);
+  const preparedEnv = prepareManager(detected, { ...env });
   const yarnV1 = isYarnV1(detected, preparedEnv, runSpawn);
+  const installEnv = buildInstallEnv(preparedEnv, detected.manager);
+  const installArgs = buildInstallArgs(detected.manager, installEnv, yarnV1);
 
-  let lastError = null;
-  let lastStatus = 1;
+  const installRes = runSpawn(detected.manager, installArgs, {
+    cwd: targetDir,
+    stdio: 'inherit',
+    env: installEnv,
+  });
 
-  for (let i = 0; i < proxyCandidates.length; i += 1) {
-    const proxyUrl = proxyCandidates[i];
-    const installEnv = buildInstallEnv(preparedEnv, detected.manager, proxyUrl);
-    const installArgs = buildInstallArgs(detected.manager, proxyUrl, yarnV1);
-
-    if (proxyUrl) {
-      console.log(
-        `[install-dependencies] Running "${detected.manager} install" via proxy (attempt ${i + 1}/${proxyCandidates.length})...`
-      );
-    }
-
-    const installRes = runSpawn(detected.manager, installArgs, {
-      cwd: targetDir,
-      stdio: 'inherit',
-      env: installEnv,
-    });
-
-    if (!installRes.error && installRes.status === 0) {
-      return {
-        manager: detected.manager,
-        proxyUrl,
-        args: installArgs,
-      };
-    }
-
-    if (installRes.error) {
-      lastError = new Error(
-        `Failed to run "${detected.manager} install": ${installRes.error.message}`
-      );
-      lastStatus = 1;
-    } else {
-      lastStatus = installRes.status || 1;
-      lastError = new Error(
-        `"${detected.manager} install" exited with status ${lastStatus}.`
-      );
-    }
-    lastError.exitCode = lastStatus;
+  if (installRes.error) {
+    const err = new Error(
+      `Failed to run "${detected.manager} install": ${installRes.error.message}`
+    );
+    err.exitCode = 1;
+    throw err;
+  }
+  if (installRes.status !== 0) {
+    const err = new Error(`"${detected.manager} install" exited with status ${installRes.status}.`);
+    err.exitCode = installRes.status || 1;
+    throw err;
   }
 
-  throw lastError;
+  return {
+    manager: detected.manager,
+    args: installArgs,
+    env: installEnv,
+  };
 }
 
-async function main() {
+function main() {
   const args = parseCliArgs();
   const explicitDir = args.dir || args.target;
   const cwd = process.cwd();
@@ -349,23 +325,23 @@ async function main() {
       ? inputDir
       : cwd;
 
-  await installDependencies(targetDir);
+  installDependencies(targetDir);
 }
 
 if (require.main === module) {
-  main().catch((err) => {
+  try {
+    main();
+  } catch (err) {
     console.error(`[install-dependencies] ${err.message}`);
     process.exit(err.exitCode || 1);
-  });
+  }
 }
 
 module.exports = {
   parsePackageManagerField,
   detectPackageManager,
-  getRegistryUrlForManager,
   isYarnV1,
   buildInstallArgs,
   buildInstallEnv,
   installDependencies,
 };
-

@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-const fs = require('fs');
 const { execFileSync } = require('child_process');
 const { parseCliArgs, loadParams, maskValue } = require('./ci-helper');
-const { resolveStableProxies, selectAttemptProxies, applyProxyEnv } = require('./proxy-helper');
 
 const GITHUB_TOKEN_PATTERN = /^(gh[pousr]_|github_pat_)/i;
 
@@ -122,15 +120,7 @@ function resolveAuthConfig(repoInfo, { args = {}, params = {}, env = process.env
   };
 }
 
-async function cloneRepo({
-  args = parseCliArgs(),
-  params = loadParams(),
-  env = process.env,
-  runGit = execFileSync,
-  proxyConfig,
-  proxyConfigPath,
-  resolveProxy = resolveStableProxies,
-} = {}) {
+function cloneRepo({ args = parseCliArgs(), params = loadParams(), env = process.env, runGit = execFileSync } = {}) {
   const branch = args.branch || params.branch;
   const repo = args.repo || params.repo;
   const targetDir = args.target || 'input';
@@ -149,63 +139,32 @@ async function cloneRepo({
     maskValue(secret);
   }
 
-  const proxyInfo = await resolveProxy({
-    targetUrl: repoInfo.origin,
-    config: proxyConfig,
-    configPath: proxyConfigPath,
-  });
-  const proxyCandidates = selectAttemptProxies(proxyInfo);
-
-  const baseGitEnv = {
+  const gitEnv = {
     ...env,
     GIT_TERMINAL_PROMPT: '0',
   };
 
+  const gitArgs = [
+    ...auth.authArgs,
+    'clone',
+    '--depth=1',
+    '--single-branch',
+    '--branch',
+    branch,
+    repoInfo.url,
+    targetDir,
+  ];
+
   console.log(
     `[clone-repo] Cloning branch "${branch}" from "${repoInfo.url}" into "${targetDir}"...`
   );
-
-  const targetExistedBefore = fs.existsSync(targetDir);
-  let activeProxy = null;
-  let cloned = false;
-
-  for (let i = 0; i < proxyCandidates.length; i += 1) {
-    const proxyUrl = proxyCandidates[i];
-    const proxyArgs = proxyUrl ? ['-c', `http.proxy=${proxyUrl}`] : [];
-    const gitEnv = proxyUrl ? applyProxyEnv(baseGitEnv, proxyUrl) : baseGitEnv;
-    const gitArgs = [
-      ...proxyArgs,
-      ...auth.authArgs,
-      'clone',
-      '--depth=1',
-      '--single-branch',
-      '--branch',
-      branch,
-      repoInfo.url,
-      targetDir,
-    ];
-
-    if (proxyUrl) {
-      console.log(`[clone-repo] Cloning via proxy (attempt ${i + 1}/${proxyCandidates.length})...`);
-    }
-
-    try {
-      runGit('git', gitArgs, {
-        stdio: ['ignore', 'inherit', 'inherit'],
-        env: gitEnv,
-      });
-      activeProxy = proxyUrl;
-      cloned = true;
-      console.log(`[clone-repo] Successfully cloned repository into "${targetDir}".`);
-      break;
-    } catch {
-      if (!targetExistedBefore && fs.existsSync(targetDir)) {
-        fs.rmSync(targetDir, { recursive: true, force: true });
-      }
-    }
-  }
-
-  if (!cloned) {
+  try {
+    runGit('git', gitArgs, {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      env: gitEnv,
+    });
+    console.log(`[clone-repo] Successfully cloned repository into "${targetDir}".`);
+  } catch {
     if (auth.isGitHub && !auth.hasAuth) {
       throw new Error(
         `Failed to clone repository branch "${branch}" from "${repoInfo.url}". Hint: No GitHub token (GH_PAT / GH_TOKEN / GITHUB_TOKEN) was found; a token is required for private GitHub repositories.`
@@ -232,72 +191,41 @@ async function cloneRepo({
       return;
     }
 
-    const fetchProxies = activeProxy
-      ? [activeProxy, ...proxyCandidates.filter((p) => p !== activeProxy)]
-      : proxyCandidates;
-
-    let fetched = false;
-    for (const proxyUrl of fetchProxies) {
-      const proxyArgs = proxyUrl ? ['-c', `http.proxy=${proxyUrl}`] : [];
-      const gitEnv = proxyUrl ? applyProxyEnv(baseGitEnv, proxyUrl) : baseGitEnv;
-      try {
-        runGit(
-          'git',
-          [
-            ...proxyArgs,
-            ...auth.authArgs,
-            '-C',
-            targetDir,
-            'fetch',
-            '--depth=1',
-            'origin',
-            targetCommit,
-          ],
-          {
-            stdio: ['ignore', 'inherit', 'inherit'],
-            env: gitEnv,
-          }
-        );
-        fetched = true;
-        break;
-      } catch {
-        // Rotate to next proxy candidate if available
-      }
-    }
-
-    if (fetched) {
+    try {
+      runGit(
+        'git',
+        [...auth.authArgs, '-C', targetDir, 'fetch', '--depth=1', 'origin', targetCommit],
+        {
+          stdio: ['ignore', 'inherit', 'inherit'],
+          env: gitEnv,
+        }
+      );
+      runGit('git', ['-C', targetDir, 'checkout', targetCommit], {
+        stdio: ['ignore', 'inherit', 'inherit'],
+      });
+      console.log(`[clone-repo] Successfully checked out commit "${targetCommit}".`);
+    } catch {
       try {
         runGit('git', ['-C', targetDir, 'checkout', targetCommit], {
           stdio: ['ignore', 'inherit', 'inherit'],
         });
-        console.log(`[clone-repo] Successfully checked out commit "${targetCommit}".`);
-        return;
+        console.log(`[clone-repo] Successfully checked out local commit "${targetCommit}".`);
       } catch (err) {
         console.warn(
           `[clone-repo] Warning: Could not checkout commit "${targetCommit}": ${err.message}`
         );
-        return;
       }
-    }
-
-    try {
-      runGit('git', ['-C', targetDir, 'checkout', targetCommit], {
-        stdio: ['ignore', 'inherit', 'inherit'],
-      });
-      console.log(`[clone-repo] Successfully checked out local commit "${targetCommit}".`);
-    } catch (err) {
-      console.warn(
-        `[clone-repo] Warning: Could not checkout commit "${targetCommit}": ${err.message}`
-      );
     }
   }
 }
 
 if (require.main === module) {
-  cloneRepo().catch((err) => {
+  try {
+    cloneRepo();
+  } catch (err) {
     console.error('[clone-repo] Error:', err.message);
     process.exit(1);
-  });
+  }
 }
 
 module.exports = {

@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "hostname": "",
+  "localHost": "127.0.0.1",
+  "localPort": 3128,
+  "protocol": "http",
+  "readyTimeoutMs": 15000
+}
