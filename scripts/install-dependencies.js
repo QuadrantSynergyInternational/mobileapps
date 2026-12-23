@@ -4,8 +4,12 @@ const path = require('path');
 const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 const { parseCliArgs, maskValue } = require('./ci-helper');
-const { loadCloudflaredConfig } = require('./cloudflared-tunnel');
-const { loadLockfileTarballs, startNpmMirrorProxy } = require('./npm-mirror-proxy');
+const { loadCloudflaredConfig, shouldProxyHost } = require('./cloudflared-tunnel');
+const {
+  extractRegistryHosts,
+  loadLockfileTarballs,
+  startNpmMirrorProxy,
+} = require('./npm-mirror-proxy');
 
 const SUPPORTED_MANAGERS = new Set(['pnpm', 'bun', 'yarn', 'npm']);
 const MARKER_RULES = [
@@ -323,31 +327,45 @@ function resolveMirrorConfig(baseMirrorConfig, env = {}) {
   };
 }
 
-async function maybeStartNpmMirror(targetDir, manager, preparedEnv, mirrorConfig) {
+async function maybeStartNpmMirror(targetDir, manager, preparedEnv, mirrorConfig, proxyHosts = []) {
   const resolvedMirror = resolveMirrorConfig(mirrorConfig, preparedEnv);
   if (!SUPPORTED_MANAGERS.has(manager) || !resolvedMirror || resolvedMirror.enabled === false) {
     return null;
   }
 
   const { anyProxy } = resolveEnvProxy(preparedEnv);
-  if (anyProxy && !isHttpProxyUrl(anyProxy)) {
+  const tunnelProxy = String(preparedEnv.CLOUDFLARED_PROXY_URL || '').trim();
+  const upstreamProxyUrl = anyProxy || tunnelProxy;
+  if (upstreamProxyUrl && !isHttpProxyUrl(upstreamProxyUrl)) {
     return null;
   }
 
+  const configuredProxyHosts = Array.isArray(proxyHosts) ? proxyHosts : [];
+  const registryHosts = Array.from(extractRegistryHosts(resolvedMirror.sourceRegistries));
+  const effectiveProxyHosts =
+    configuredProxyHosts.length > 0 ? configuredProxyHosts : registryHosts;
   const tarballMap = loadLockfileTarballs(targetDir, manager, resolvedMirror.sourceRegistries);
-  if (tarballMap.size === 0) {
+  const hasProxiedRegistry = registryHosts.some((host) =>
+    shouldProxyHost(host, effectiveProxyHosts)
+  );
+  const needsProxyOnlyMirror =
+    tarballMap.size === 0 && !anyProxy && Boolean(tunnelProxy) && hasProxiedRegistry;
+  if (tarballMap.size === 0 && !needsProxyOnlyMirror) {
     return null;
   }
 
   const mirror = await startNpmMirrorProxy({
     tarballMap,
-    upstreamProxyUrl: anyProxy,
+    upstreamProxyUrl,
     upstreamRegistry: resolvedMirror.upstreamRegistry,
     timeoutMs: resolvedMirror.timeoutMs,
+    proxyOnlyHosts: effectiveProxyHosts.length > 0 ? effectiveProxyHosts : null,
   });
 
   console.log(
-    `[install-dependencies] Started local npm mirror proxy for ${tarballMap.size} lockfile tarballs.`
+    tarballMap.size > 0
+      ? `[install-dependencies] Started local npm mirror proxy for ${tarballMap.size} lockfile tarballs.`
+      : `[install-dependencies] Started local npm mirror proxy for ${effectiveProxyHosts.join(', ')}.`
   );
   return mirror;
 }
@@ -360,6 +378,7 @@ async function installDependencies(
     runSync = spawnSync,
     prepareManager = prepareManagerEnv,
     mirrorConfig,
+    proxyHosts,
     startMirror = maybeStartNpmMirror,
   } = {}
 ) {
@@ -371,8 +390,16 @@ async function installDependencies(
 
   const preparedEnv = prepareManager(detected, { ...env });
   const yarnV1 = isYarnV1(detected, preparedEnv, runSync);
-  const resolvedMirrorConfig = mirrorConfig || loadCloudflaredConfig().npmMirror;
-  const mirror = await startMirror(targetDir, detected.manager, preparedEnv, resolvedMirrorConfig);
+  const cfConfig = mirrorConfig && proxyHosts !== undefined ? null : loadCloudflaredConfig();
+  const resolvedMirrorConfig = mirrorConfig || cfConfig.npmMirror;
+  const resolvedProxyHosts = proxyHosts !== undefined ? proxyHosts : cfConfig.proxyHosts;
+  const mirror = await startMirror(
+    targetDir,
+    detected.manager,
+    preparedEnv,
+    resolvedMirrorConfig,
+    resolvedProxyHosts
+  );
 
   try {
     const installEnv = buildInstallEnv(

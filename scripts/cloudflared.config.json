@@ -5,6 +5,7 @@
   "localPort": 3128,
   "protocol": "http",
   "readyTimeoutMs": 15000,
+  "proxyHosts": ["*.quadrant-si.id"],
   "npmMirror": {
     "enabled": true,
     "upstreamRegistry": "https://registry.yarnpkg.com",

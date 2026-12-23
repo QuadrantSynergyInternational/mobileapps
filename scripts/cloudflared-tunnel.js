@@ -39,6 +39,30 @@ function normalizeNpmMirrorConfig(rawMirror) {
   };
 }
 
+function normalizeHostPatterns(rawPatterns) {
+  if (!Array.isArray(rawPatterns)) return [];
+  return rawPatterns
+    .map((item) => String(item || '').trim().toLowerCase().replace(/\.$/, ''))
+    .filter(Boolean);
+}
+
+function matchesHostPattern(hostname, pattern) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  const pat = String(pattern || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!host || !pat) return false;
+  if (pat.startsWith('*.')) {
+    const base = pat.slice(2);
+    return Boolean(base) && host.endsWith(`.${base}`);
+  }
+  return host === pat;
+}
+
+function shouldProxyHost(hostname, proxyHosts) {
+  const patterns = normalizeHostPatterns(proxyHosts);
+  if (patterns.length === 0) return false;
+  return patterns.some((pattern) => matchesHostPattern(hostname, pattern));
+}
+
 function loadCloudflaredConfig(configPath = DEFAULT_CONFIG_PATH) {
   const defaults = {
     enabled: true,
@@ -47,6 +71,7 @@ function loadCloudflaredConfig(configPath = DEFAULT_CONFIG_PATH) {
     localPort: 0,
     protocol: 'http',
     readyTimeoutMs: DEFAULT_READY_TIMEOUT_MS,
+    proxyHosts: [],
     npmMirror: {
       ...DEFAULT_NPM_MIRROR_CONFIG,
       sourceRegistries: [...DEFAULT_NPM_MIRROR_CONFIG.sourceRegistries],
@@ -72,6 +97,10 @@ function loadCloudflaredConfig(configPath = DEFAULT_CONFIG_PATH) {
     throw new Error(`Cloudflared config "enabled" at "${configPath}" must be a boolean.`);
   }
 
+  if (parsed.proxyHosts !== undefined && !Array.isArray(parsed.proxyHosts)) {
+    throw new Error(`Cloudflared config "proxyHosts" at "${configPath}" must be an array.`);
+  }
+
   return {
     enabled: parsed.enabled !== false,
     hostname: typeof parsed.hostname === 'string' ? parsed.hostname.trim() : '',
@@ -91,6 +120,7 @@ function loadCloudflaredConfig(configPath = DEFAULT_CONFIG_PATH) {
       Number.isInteger(parsed.readyTimeoutMs) && parsed.readyTimeoutMs > 0
         ? parsed.readyTimeoutMs
         : defaults.readyTimeoutMs,
+    proxyHosts: normalizeHostPatterns(parsed.proxyHosts),
     npmMirror: normalizeNpmMirrorConfig(parsed.npmMirror),
   };
 }
@@ -274,26 +304,11 @@ function waitForPort(host, port, child, timeoutMs = DEFAULT_READY_TIMEOUT_MS) {
   });
 }
 
-function buildTunnelEnvVars(proxyUrl, protocol, pid) {
-  const vars = {
-    HTTP_PROXY: proxyUrl,
-    HTTPS_PROXY: proxyUrl,
-    http_proxy: proxyUrl,
-    https_proxy: proxyUrl,
-    NO_PROXY: 'localhost,127.0.0.1,::1',
-    no_proxy: 'localhost,127.0.0.1,::1',
+function buildTunnelEnvVars(proxyUrl, _protocol, pid) {
+  return {
     CLOUDFLARED_PROXY_URL: proxyUrl,
     CLOUDFLARED_PID: String(pid || ''),
   };
-
-  if (protocol === 'http' || protocol === 'https') {
-    vars.YARN_HTTP_PROXY = proxyUrl;
-    vars.YARN_HTTPS_PROXY = proxyUrl;
-    vars.npm_config_proxy = proxyUrl;
-    vars.npm_config_https_proxy = proxyUrl;
-  }
-
-  return vars;
 }
 
 function exportEnvVars(vars, githubEnvPath) {
@@ -448,6 +463,9 @@ if (require.main === module) {
 
 module.exports = {
   DEFAULT_CONFIG_PATH,
+  normalizeHostPatterns,
+  matchesHostPattern,
+  shouldProxyHost,
   loadCloudflaredConfig,
   resolveCloudflaredAsset,
   ensureCloudflaredBinary,

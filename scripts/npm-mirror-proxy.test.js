@@ -4,6 +4,8 @@ const http = require('node:http');
 const { describe, it } = require('node:test');
 
 const {
+  extractRegistryHosts,
+  shouldUseUpstreamProxy,
   parseYarnLockTarballs,
   parseNpmLockTarballs,
   parsePnpmLockTarballs,
@@ -261,5 +263,67 @@ describe('npm-mirror-proxy', () => {
     const bunMap = parseBunLockTarballs(bunLock, [TEST_NEXUS_HTTPS]);
     assert.ok(bunMap.has('nexus.example.test/repository/npm-group/lodash/-/lodash-4.17.21.tgz'));
     assert.ok(bunMap.has('nexus.example.test/repository/npm-group/@babel/core/-/core-7.24.7.tgz'));
+  });
+
+  it('routes only proxyOnlyHosts through upstreamProxyUrl and connects public hosts directly', async () => {
+    const hosts = extractRegistryHosts([TEST_NEXUS_HTTPS, 'not-a-url', 'https://NPM.Internal.Test/']);
+    assert.deepEqual(hosts, new Set(['nexus.example.test', 'npm.internal.test']));
+
+    assert.equal(
+      shouldUseUpstreamProxy('devops.internal.test', 'http://127.0.0.1:3128', new Set(), ['*.internal.test']),
+      true
+    );
+    assert.equal(
+      shouldUseUpstreamProxy('downloads.sentry-cdn.com', 'http://127.0.0.1:3128', new Set(), ['*.internal.test']),
+      false
+    );
+    assert.equal(
+      shouldUseUpstreamProxy('registry.npmjs.org', 'http://127.0.0.1:3128', new Set(['registry.npmjs.org']), null),
+      false
+    );
+
+    const directHits = [];
+    const directServer = http.createServer((req, res) => {
+      directHits.push(req.url);
+      res.writeHead(200);
+      res.end('direct-public-ok');
+    });
+
+    const upstreamHits = [];
+    const upstreamProxyServer = http.createServer((req, res) => {
+      upstreamHits.push(req.url);
+      res.writeHead(200);
+      res.end('proxied-internal-ok');
+    });
+
+    await new Promise((resolve) => directServer.listen(0, '127.0.0.1', resolve));
+    await new Promise((resolve) => upstreamProxyServer.listen(0, '127.0.0.1', resolve));
+
+    const directPort = directServer.address().port;
+    const upstreamPort = upstreamProxyServer.address().port;
+
+    const mirror = await startNpmMirrorProxy({
+      tarballMap: new Map(),
+      upstreamProxyUrl: `http://127.0.0.1:${upstreamPort}`,
+      proxyOnlyHosts: ['*.example.test'],
+      timeoutMs: 2000,
+    });
+
+    try {
+      const publicRes = await proxyGet(mirror.port, `http://127.0.0.1:${directPort}/sentry-cli`);
+      assert.equal(publicRes.status, 200);
+      assert.equal(publicRes.body.toString(), 'direct-public-ok');
+      assert.deepEqual(directHits, ['/sentry-cli']);
+      assert.equal(upstreamHits.length, 0);
+
+      const internalRes = await proxyGet(mirror.port, 'http://internal.example.test/pkg');
+      assert.equal(internalRes.status, 200);
+      assert.equal(internalRes.body.toString(), 'proxied-internal-ok');
+      assert.deepEqual(upstreamHits, ['http://internal.example.test/pkg']);
+    } finally {
+      await mirror.close();
+      upstreamProxyServer.close();
+      directServer.close();
+    }
   });
 });

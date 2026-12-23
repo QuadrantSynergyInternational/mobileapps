@@ -8,6 +8,7 @@ const { describe, it } = require('node:test');
 
 const {
   DEFAULT_CONFIG_PATH,
+  shouldProxyHost,
   loadCloudflaredConfig,
   resolveCloudflaredAsset,
   waitForPort,
@@ -20,8 +21,16 @@ describe('cloudflared-tunnel', () => {
     assert.equal(repoCfg.enabled, true);
     assert.equal(repoCfg.localHost, '127.0.0.1');
     assert.equal(repoCfg.protocol, 'http');
+    assert.deepEqual(repoCfg.proxyHosts, ['*.quadrant-si.id']);
     assert.equal(repoCfg.npmMirror.enabled, true);
     assert.equal(repoCfg.npmMirror.upstreamRegistry, 'https://registry.yarnpkg.com');
+
+    assert.equal(shouldProxyHost('devops.internal.test', ['*.internal.test']), true);
+    assert.equal(shouldProxyHost('sub.devops.INTERNAL.TEST', ['*.internal.test']), true);
+    assert.equal(shouldProxyHost('internal.test', ['*.internal.test']), false);
+    assert.equal(shouldProxyHost('evilinternal.test', ['*.internal.test']), false);
+    assert.equal(shouldProxyHost('downloads.sentry-cdn.com', ['*.internal.test']), false);
+    assert.equal(shouldProxyHost('github.com', ['*.internal.test']), false);
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-cfg-'));
     try {
@@ -32,6 +41,10 @@ describe('cloudflared-tunnel', () => {
       const badEnabled = path.join(tmpDir, 'bad-enabled.json');
       fs.writeFileSync(badEnabled, JSON.stringify({ enabled: 'true' }), 'utf8');
       assert.throws(() => loadCloudflaredConfig(badEnabled), /must be a boolean/);
+
+      const badProxyHosts = path.join(tmpDir, 'bad-proxy-hosts.json');
+      fs.writeFileSync(badProxyHosts, JSON.stringify({ proxyHosts: '*.internal.test' }), 'utf8');
+      assert.throws(() => loadCloudflaredConfig(badProxyHosts), /must be an array/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -139,11 +152,14 @@ describe('cloudflared-tunnel', () => {
       assert.equal(spawned[0].opts.detached, true);
 
       const envFile = fs.readFileSync(githubEnv, 'utf8');
-      assert.ok(envFile.includes('HTTP_PROXY=http://127.0.0.1:43210'));
-      assert.ok(envFile.includes('HTTPS_PROXY=http://127.0.0.1:43210'));
-      assert.ok(envFile.includes('YARN_HTTPS_PROXY=http://127.0.0.1:43210'));
-      assert.ok(envFile.includes('NO_PROXY=localhost,127.0.0.1,::1'));
+      assert.ok(envFile.includes('CLOUDFLARED_PROXY_URL=http://127.0.0.1:43210'));
       assert.ok(envFile.includes('CLOUDFLARED_PID=98765'));
+      assert.ok(!envFile.includes('HTTP_PROXY='));
+      assert.ok(!envFile.includes('HTTPS_PROXY='));
+      assert.ok(!envFile.includes('YARN_HTTP_PROXY='));
+      assert.ok(!envFile.includes('YARN_HTTPS_PROXY='));
+      assert.ok(!envFile.includes('npm_config_proxy='));
+      assert.ok(!envFile.includes('npm_config_https_proxy='));
 
       assert.ok(logged.includes('::add-mask::dummy-client-id.access'));
       assert.ok(logged.includes('::add-mask::dummy-client-secret'));

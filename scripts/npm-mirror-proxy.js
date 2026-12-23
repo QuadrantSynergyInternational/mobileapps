@@ -4,6 +4,7 @@ const http = require('http');
 const https = require('https');
 const net = require('net');
 const path = require('path');
+const { shouldProxyHost } = require('./cloudflared-tunnel');
 
 const DEFAULT_UPSTREAM_REGISTRY = 'https://registry.yarnpkg.com';
 const DEFAULT_SOURCE_REGISTRIES = [];
@@ -527,7 +528,36 @@ function sanitizeForwardHeaders(headers, targetHost) {
   return next;
 }
 
-function forwardHttpRequest(req, res, fullUrl, upstreamProxyUrl) {
+function extractRegistryHosts(sourceRegistries = DEFAULT_SOURCE_REGISTRIES) {
+  const hosts = new Set();
+  for (const rawUrl of sourceRegistries) {
+    const cleaned = String(rawUrl || '').trim();
+    if (!cleaned) continue;
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.hostname) {
+        hosts.add(parsed.hostname.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed registry URLs
+    }
+  }
+  return hosts;
+}
+
+function shouldUseUpstreamProxy(hostname, upstreamProxyUrl, directBypassHosts, proxyOnlyHosts) {
+  if (!upstreamProxyUrl) return false;
+  const normalizedHost = String(hostname || '').trim().toLowerCase();
+  if (!normalizedHost) return false;
+  if (directBypassHosts && directBypassHosts.has(normalizedHost)) return false;
+  if (proxyOnlyHosts) {
+    const patterns = proxyOnlyHosts instanceof Set ? Array.from(proxyOnlyHosts) : proxyOnlyHosts;
+    return shouldProxyHost(normalizedHost, patterns);
+  }
+  return true;
+}
+
+function forwardHttpRequest(req, res, fullUrl, upstreamProxyUrl, directBypassHosts, proxyOnlyHosts) {
   let targetParsed;
   try {
     targetParsed = new URL(fullUrl);
@@ -537,10 +567,19 @@ function forwardHttpRequest(req, res, fullUrl, upstreamProxyUrl) {
     return;
   }
 
+  const effectiveProxy = shouldUseUpstreamProxy(
+    targetParsed.hostname,
+    upstreamProxyUrl,
+    directBypassHosts,
+    proxyOnlyHosts
+  )
+    ? upstreamProxyUrl
+    : '';
+
   let reqOptions;
   let client;
-  if (upstreamProxyUrl) {
-    const proxyParsed = new URL(upstreamProxyUrl);
+  if (effectiveProxy) {
+    const proxyParsed = new URL(effectiveProxy);
     client = proxyParsed.protocol === 'https:' ? https : http;
     reqOptions = {
       hostname: proxyParsed.hostname,
@@ -575,7 +614,7 @@ function forwardHttpRequest(req, res, fullUrl, upstreamProxyUrl) {
   req.pipe(upstreamReq);
 }
 
-function handleConnectTunnel(req, clientSocket, head, upstreamProxyUrl, directBypassHosts) {
+function handleConnectTunnel(req, clientSocket, head, upstreamProxyUrl, directBypassHosts, proxyOnlyHosts) {
   const [rawHost, rawPort] = String(req.url || '').split(':');
   const targetHost = (rawHost || '').trim();
   const targetPort = Number(rawPort || 443);
@@ -584,7 +623,12 @@ function handleConnectTunnel(req, clientSocket, head, upstreamProxyUrl, directBy
     return;
   }
 
-  const useDirect = !upstreamProxyUrl || directBypassHosts.has(targetHost.toLowerCase());
+  const useDirect = !shouldUseUpstreamProxy(
+    targetHost,
+    upstreamProxyUrl,
+    directBypassHosts,
+    proxyOnlyHosts
+  );
   if (useDirect) {
     const targetSocket = net.connect(targetPort, targetHost, () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -640,6 +684,7 @@ async function startNpmMirrorProxy({
   upstreamRegistry = DEFAULT_UPSTREAM_REGISTRY,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   directBypassHosts = DIRECT_BYPASS_HOSTS,
+  proxyOnlyHosts = null,
   fetchTarballFn,
 } = {}) {
   const normalizedRegistry = String(upstreamRegistry || DEFAULT_UPSTREAM_REGISTRY).replace(/\/+$/, '');
@@ -690,11 +735,11 @@ async function startNpmMirrorProxy({
       stats.passthrough += 1;
     }
 
-    forwardHttpRequest(req, res, fullUrl, upstreamProxyUrl);
+    forwardHttpRequest(req, res, fullUrl, upstreamProxyUrl, directBypassHosts, proxyOnlyHosts);
   });
 
   server.on('connect', (req, clientSocket, head) => {
-    handleConnectTunnel(req, clientSocket, head, upstreamProxyUrl, directBypassHosts);
+    handleConnectTunnel(req, clientSocket, head, upstreamProxyUrl, directBypassHosts, proxyOnlyHosts);
   });
 
   await new Promise((resolve, reject) => {
@@ -725,6 +770,8 @@ module.exports = {
   DEFAULT_SOURCE_REGISTRIES,
   DEFAULT_TIMEOUT_MS,
   DIRECT_BYPASS_HOSTS,
+  extractRegistryHosts,
+  shouldUseUpstreamProxy,
   parseYarnLockTarballs,
   parseNpmLockTarballs,
   parsePnpmLockTarballs,

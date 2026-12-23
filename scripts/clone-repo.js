@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const { execFileSync } = require('child_process');
 const { parseCliArgs, loadParams, maskValue } = require('./ci-helper');
+const { loadCloudflaredConfig, shouldProxyHost } = require('./cloudflared-tunnel');
 
 const GITHUB_TOKEN_PATTERN = /^(gh[pousr]_|github_pat_)/i;
 
@@ -120,7 +121,31 @@ function resolveAuthConfig(repoInfo, { args = {}, params = {}, env = process.env
   };
 }
 
-function cloneRepo({ args = parseCliArgs(), params = loadParams(), env = process.env, runGit = execFileSync } = {}) {
+function buildGitEnv(env, repoInfo, proxyHosts) {
+  const gitEnv = {
+    ...env,
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  const tunnelProxy = String(env.CLOUDFLARED_PROXY_URL || '').trim();
+  const hasExplicitProxy = Boolean(
+    env.HTTP_PROXY || env.http_proxy || env.HTTPS_PROXY || env.https_proxy
+  );
+  if (tunnelProxy && !hasExplicitProxy && shouldProxyHost(repoInfo.hostname, proxyHosts)) {
+    gitEnv.HTTP_PROXY = tunnelProxy;
+    gitEnv.HTTPS_PROXY = tunnelProxy;
+    gitEnv.http_proxy = tunnelProxy;
+    gitEnv.https_proxy = tunnelProxy;
+  }
+  return gitEnv;
+}
+
+function cloneRepo({
+  args = parseCliArgs(),
+  params = loadParams(),
+  env = process.env,
+  runGit = execFileSync,
+  proxyHosts,
+} = {}) {
   const branch = args.branch || params.branch;
   const repo = args.repo || params.repo;
   const targetDir = args.target || 'input';
@@ -139,10 +164,8 @@ function cloneRepo({ args = parseCliArgs(), params = loadParams(), env = process
     maskValue(secret);
   }
 
-  const gitEnv = {
-    ...env,
-    GIT_TERMINAL_PROMPT: '0',
-  };
+  const resolvedProxyHosts = proxyHosts !== undefined ? proxyHosts : loadCloudflaredConfig().proxyHosts;
+  const gitEnv = buildGitEnv(env, repoInfo, resolvedProxyHosts);
 
   const gitArgs = [
     ...auth.authArgs,

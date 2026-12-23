@@ -266,4 +266,54 @@ describe('install-dependencies', () => {
       fs.rmSync(npmDir, { recursive: true, force: true });
     }
   });
+
+  it('uses CLOUDFLARED_PROXY_URL only via mirror when internal registry is set and skips proxy for public repos', async () => {
+    const publicDir = makeTempProject({ name: 'public-app', packageManager: 'yarn@1.22.22' });
+    const internalDir = makeTempProject({ name: 'internal-app', packageManager: 'yarn@1.22.22' });
+    const calls = [];
+    const logged = [];
+    const origLog = console.log;
+    console.log = (...args) => logged.push(args.join(' '));
+
+    try {
+      await installDependencies(publicDir, {
+        env: {
+          PATH: '/usr/bin',
+          CLOUDFLARED_PROXY_URL: 'http://127.0.0.1:3128',
+        },
+        prepareManager: (_detected, env) => env,
+        runSpawn: async (cmd, args, opts) => {
+          calls.push({ cmd, args, opts });
+          return { status: 0 };
+        },
+      });
+
+      await installDependencies(internalDir, {
+        env: {
+          PATH: '/usr/bin',
+          NEXUS_NPM_REGISTRY: TEST_NEXUS_HTTPS,
+          CLOUDFLARED_PROXY_URL: 'http://127.0.0.1:3128',
+        },
+        proxyHosts: ['*.example.test'],
+        prepareManager: (_detected, env) => env,
+        runSpawn: async (cmd, args, opts) => {
+          calls.push({ cmd, args, opts });
+          return { status: 0 };
+        },
+      });
+
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].opts.env.HTTP_PROXY, undefined);
+      assert.equal(calls[0].opts.env.HTTPS_PROXY, undefined);
+      assert.ok(!calls[0].args.includes('--proxy'));
+
+      assert.match(calls[1].opts.env.HTTPS_PROXY, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.notEqual(calls[1].opts.env.HTTPS_PROXY, 'http://127.0.0.1:3128');
+      assert.ok(calls[1].args.includes('--proxy'));
+    } finally {
+      console.log = origLog;
+      fs.rmSync(publicDir, { recursive: true, force: true });
+      fs.rmSync(internalDir, { recursive: true, force: true });
+    }
+  });
 });
