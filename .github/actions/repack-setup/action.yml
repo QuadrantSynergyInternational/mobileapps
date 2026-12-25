@@ -29,22 +29,6 @@ inputs:
     description: GitHub Personal Access Token for private GitHub clone
     required: false
     default: ''
-  cf_client_id:
-    description: Cloudflare Access Service Token Client ID
-    required: false
-    default: ''
-  cf_client_secret:
-    description: Cloudflare Access Service Token Client Secret
-    required: false
-    default: ''
-  cf_tunnel_hostname:
-    description: Cloudflare Zero Trust TCP tunnel hostname
-    required: false
-    default: ''
-  nexus_npm_registry:
-    description: Internal npm/Nexus registry URL for lockfile mirror matching
-    required: false
-    default: ''
 
 outputs:
   current-version:
@@ -58,13 +42,9 @@ runs:
       shell: bash
       run: node scripts/mask-params.js
 
-    - name: Start Cloudflare Zero Trust Tunnel
+    - name: Start Local UA Proxy
       shell: bash
-      env:
-        CF_CLIENT_ID: ${{ inputs.cf_client_id }}
-        CF_CLIENT_SECRET: ${{ inputs.cf_client_secret }}
-        CF_TUNNEL_HOSTNAME: ${{ inputs.cf_tunnel_hostname }}
-      run: node scripts/cloudflared-tunnel.js
+      run: node scripts/ua-proxy.js
 
     - name: Clone Source Repo
       shell: bash
@@ -117,6 +97,4 @@ runs:
 
     - name: Install Dependencies
       shell: bash
-      env:
-        NEXUS_NPM_REGISTRY: ${{ inputs.nexus_npm_registry }}
       run: node scripts/install-dependencies.js

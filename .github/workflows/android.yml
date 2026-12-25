@@ -51,15 +51,11 @@ jobs:
           sparse-checkout: scripts
           sparse-checkout-cone-mode: false
 
+      - name: Start Local UA Proxy
+        run: node scripts/ua-proxy.js
+
       - name: Mask sensitive parameters
         run: node scripts/mask-params.js
-
-      - name: Start Cloudflare Zero Trust Tunnel
-        env:
-          CF_CLIENT_ID: ${{ secrets.CF_CLIENT_ID }}
-          CF_CLIENT_SECRET: ${{ secrets.CF_CLIENT_SECRET }}
-          CF_TUNNEL_HOSTNAME: ${{ secrets.CF_TUNNEL_HOSTNAME || vars.CF_TUNNEL_HOSTNAME }}
-        run: node scripts/cloudflared-tunnel.js
 
       - name: Clone Repo
         env:
@@ -157,8 +153,6 @@ jobs:
           echo fs.inotify.max_user_instances=1024 | sudo tee -a /etc/sysctl.conf
           sudo sysctl -p
       - name: Install Dependencies
-        env:
-          NEXUS_NPM_REGISTRY: ${{ secrets.NEXUS_NPM_REGISTRY }}
         run: node scripts/install-dependencies.js
       - name: Run Custom Script (After Install)
         run: node scripts/run-custom-script.js --hook after_install

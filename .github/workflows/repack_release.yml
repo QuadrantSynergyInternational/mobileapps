@@ -37,10 +37,6 @@ jobs:
           git_username: ${{ secrets.GIT_USERNAME }}
           git_password: ${{ secrets.GIT_PASSWORD }}
           gh_pat: ${{ secrets.GH_PAT }}
-          cf_client_id: ${{ secrets.CF_CLIENT_ID }}
-          cf_client_secret: ${{ secrets.CF_CLIENT_SECRET }}
-          cf_tunnel_hostname: ${{ secrets.CF_TUNNEL_HOSTNAME || vars.CF_TUNNEL_HOSTNAME }}
-          nexus_npm_registry: ${{ secrets.NEXUS_NPM_REGISTRY }}
 
       - name: Repack and Sign APK
         env:
@@ -103,10 +99,6 @@ jobs:
           git_username: ${{ secrets.GIT_USERNAME }}
           git_password: ${{ secrets.GIT_PASSWORD }}
           gh_pat: ${{ secrets.GH_PAT }}
-          cf_client_id: ${{ secrets.CF_CLIENT_ID }}
-          cf_client_secret: ${{ secrets.CF_CLIENT_SECRET }}
-          cf_tunnel_hostname: ${{ secrets.CF_TUNNEL_HOSTNAME || vars.CF_TUNNEL_HOSTNAME }}
-          nexus_npm_registry: ${{ secrets.NEXUS_NPM_REGISTRY }}
 
       - name: Clone Provision Repo
         env:

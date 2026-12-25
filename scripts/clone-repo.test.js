@@ -122,7 +122,7 @@ describe('clone-repo', () => {
     ]);
   });
 
-  it('clones private GitHub repo, forwards tunnel proxy env vars, and fetches target commit', () => {
+  it('clones private GitHub repo, forwards proxy env vars, and fetches target commit', () => {
     const calls = [];
     const logged = [];
     const origLog = console.log;
@@ -174,75 +174,6 @@ describe('clone-repo', () => {
     assert.equal(calls[2].opts.env.HTTP_PROXY, 'http://127.0.0.1:45678');
     assert.deepEqual(calls[3].args, ['-C', 'input', 'checkout', 'deadbeef1234']);
     assert.ok(logged.includes('::add-mask::ghp_dummy_github_pat'));
-  });
-
-  it('applies CLOUDFLARED_PROXY_URL only for hosts matching proxyHosts', () => {
-    const calls = [];
-    const logged = [];
-    const origLog = console.log;
-    console.log = (...args) => logged.push(args.join(' '));
-
-    try {
-      cloneRepo({
-        params: {
-          repo: 'https://github.com/acme/public-app.git',
-          branch: 'main',
-        },
-        env: {
-          GH_PAT: 'ghp_dummy_github_pat',
-          CLOUDFLARED_PROXY_URL: 'http://127.0.0.1:45678',
-        },
-        proxyHosts: ['*.internal.test'],
-        runGit: (cmd, args, opts) => {
-          calls.push({ cmd, args, opts });
-          return '';
-        },
-      });
-
-      cloneRepo({
-        params: {
-          repo: 'gitlab.other.test/team/app.git',
-          branch: 'main',
-        },
-        env: {
-          GIT_USERNAME: 'gitlab-bot',
-          GIT_PASSWORD: 'glpat-dummy-gitlab-token',
-          CLOUDFLARED_PROXY_URL: 'http://127.0.0.1:45678',
-        },
-        proxyHosts: ['*.internal.test'],
-        runGit: (cmd, args, opts) => {
-          calls.push({ cmd, args, opts });
-          return '';
-        },
-      });
-
-      cloneRepo({
-        params: {
-          repo: 'git.internal.test/team/app.git',
-          branch: 'main',
-        },
-        env: {
-          GIT_USERNAME: 'gitlab-bot',
-          GIT_PASSWORD: 'glpat-dummy-gitlab-token',
-          CLOUDFLARED_PROXY_URL: 'http://127.0.0.1:45678',
-        },
-        proxyHosts: ['*.internal.test'],
-        runGit: (cmd, args, opts) => {
-          calls.push({ cmd, args, opts });
-          return '';
-        },
-      });
-    } finally {
-      console.log = origLog;
-    }
-
-    assert.equal(calls.length, 3);
-    assert.equal(calls[0].opts.env.HTTP_PROXY, undefined);
-    assert.equal(calls[0].opts.env.HTTPS_PROXY, undefined);
-    assert.equal(calls[1].opts.env.HTTP_PROXY, undefined);
-    assert.equal(calls[1].opts.env.HTTPS_PROXY, undefined);
-    assert.equal(calls[2].opts.env.HTTP_PROXY, 'http://127.0.0.1:45678');
-    assert.equal(calls[2].opts.env.HTTPS_PROXY, 'http://127.0.0.1:45678');
   });
 
   it('throws a helpful hint when cloning a GitHub repo fails without a token', () => {

@@ -18,19 +18,15 @@ jobs:
       - name: Checkout Workflow Scripts
         uses: actions/checkout@v4
 
+      - name: Start Local UA Proxy
+        run: node scripts/ua-proxy.js
+
       - name: Fetch Build Configuration
         id: fetch-config
         env:
           APPCENTER_SECRET: ${{ secrets.APPCENTER_SECRET }}
           APPCENTER_DOMAIN: ${{ secrets.APPCENTER_DOMAIN }}
         run: node scripts/fetch-config.js --platform ios --project-id "${{ github.event.inputs.projectid }}" --branch "${{ github.event.inputs.branch }}"
-
-      - name: Start Cloudflare Zero Trust Tunnel
-        env:
-          CF_CLIENT_ID: ${{ secrets.CF_CLIENT_ID }}
-          CF_CLIENT_SECRET: ${{ secrets.CF_CLIENT_SECRET }}
-          CF_TUNNEL_HOSTNAME: ${{ secrets.CF_TUNNEL_HOSTNAME || vars.CF_TUNNEL_HOSTNAME }}
-        run: node scripts/cloudflared-tunnel.js
 
       - name: Clone Source Repo
         env:
@@ -78,8 +74,6 @@ jobs:
             ${{ runner.os }}-node-modules-${{ github.event.inputs.projectid }}-
 
       - name: Install Dependencies
-        env:
-          NEXUS_NPM_REGISTRY: ${{ secrets.NEXUS_NPM_REGISTRY }}
         run: node scripts/install-dependencies.js
 
       - name: Repack and Sign IPA

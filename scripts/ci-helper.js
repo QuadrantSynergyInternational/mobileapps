@@ -154,11 +154,29 @@ function setOutput(name, value) {
   }
 }
 
+const APPCENTER_USER_AGENT = 'AppCenter-Server-Application';
+
+function isQuadrantHost(hostname) {
+  const host = String(hostname || '').trim().toLowerCase();
+  return host === 'quadrant-si.id' || host.endsWith('.quadrant-si.id');
+}
+
+function withQuadrantUserAgent(urlStr, headers = {}) {
+  let hostname = '';
+  try {
+    hostname = new URL(urlStr).hostname;
+  } catch {
+    return headers;
+  }
+  return isQuadrantHost(hostname) ? { 'User-Agent': APPCENTER_USER_AGENT, ...headers } : headers;
+}
+
 async function httpRequest(urlStr, options = {}, body = null) {
+  const headers = withQuadrantUserAgent(urlStr, options.headers || {});
   if (typeof globalThis.fetch === 'function') {
     const fetchOptions = {
       method: options.method || 'GET',
-      headers: options.headers || {},
+      headers,
     };
     if (body !== null && body !== undefined && fetchOptions.method !== 'GET') {
       fetchOptions.body = body;
@@ -179,7 +197,7 @@ async function httpRequest(urlStr, options = {}, body = null) {
     const client = url.protocol === 'https:' ? https : http;
     const reqOptions = {
       method: options.method || 'GET',
-      headers: options.headers || {},
+      headers,
       hostname: url.hostname,
       port: url.port || (url.protocol === 'https:' ? 443 : 80),
       path: `${url.pathname}${url.search}`,
@@ -211,6 +229,8 @@ async function httpRequest(urlStr, options = {}, body = null) {
 }
 
 module.exports = {
+  APPCENTER_USER_AGENT,
+  isQuadrantHost,
   PARAMS_FILE,
   parseCliArgs,
   loadParams,
