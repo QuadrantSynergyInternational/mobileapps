@@ -8,6 +8,7 @@ const {
   loadParams,
   maskValue,
   httpRequest,
+  formatError,
 } = require('./ci-helper');
 const { prepareAndroidSigning } = require('./prepare-android-signing');
 
@@ -340,7 +341,7 @@ async function main() {
 
 if (require.main === module) {
   main().catch((err) => {
-    console.error('[pull-secrets] Unexpected error:', err.message);
+    console.error(`[pull-secrets] Unexpected error: ${formatError(err)}`);
     process.exit(1);
   });
 }

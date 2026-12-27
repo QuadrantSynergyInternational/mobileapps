@@ -6,6 +6,7 @@ const {
   maskSecrets,
   setOutput,
   httpRequest,
+  formatError,
 } = require('./ci-helper');
 
 async function main() {
@@ -132,6 +133,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[fetch-config] Unexpected error:', err.message);
+  console.error(`[fetch-config] Unexpected error: ${formatError(err)}`);
   process.exit(1);
 });

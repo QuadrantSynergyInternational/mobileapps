@@ -5,6 +5,7 @@ const {
   getPackageVersion,
   getCommitHash,
   httpRequest,
+  formatError,
 } = require('./ci-helper');
 
 async function main() {
@@ -59,12 +60,12 @@ async function main() {
 
     console.log(`[trigger-log] Logged workflow run to AppCenter (HTTP ${res.status}).`);
   } catch (err) {
-    console.error('[trigger-log] Network error while logging workflow run:', err.message);
+    console.error(`[trigger-log] Network error while logging workflow run: ${formatError(err)}`);
     process.exit(1);
   }
 }
 
 main().catch((err) => {
-  console.error('[trigger-log] Unexpected error:', err.message);
+  console.error(`[trigger-log] Unexpected error: ${formatError(err)}`);
   process.exit(1);
 });

@@ -52,6 +52,34 @@ function formatSanList(hosts) {
     .join(',');
 }
 
+function resolveSystemCaBundle() {
+  const candidates = [
+    process.env.SSL_CERT_FILE,
+    process.env.CURL_CA_BUNDLE,
+    process.env.GIT_SSL_CAINFO,
+    '/etc/ssl/certs/ca-certificates.crt',
+    '/etc/pki/tls/certs/ca-bundle.crt',
+    '/etc/ssl/ca-bundle.pem',
+    '/etc/ssl/cert.pem',
+    '/opt/homebrew/etc/openssl@3/cert.pem',
+    '/usr/local/etc/openssl@3/cert.pem',
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'mingw64', 'etc', 'ssl', 'certs', 'ca-bundle.crt'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'mingw64', 'ssl', 'certs', 'ca-bundle.crt'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'ssl', 'certs', 'ca-bundle.crt'),
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const content = fs.readFileSync(candidate, 'utf8');
+      if (content.includes('BEGIN CERTIFICATE')) {
+        return content;
+      }
+    }
+  }
+
+  return tls.rootCertificates.join('\n');
+}
+
 function generateCaAndCert(certDir, { hosts = DEFAULT_CERT_HOSTS, opensslBin = resolveOpensslBinary() } = {}) {
   fs.mkdirSync(certDir, { recursive: true, mode: 0o700 });
 
@@ -161,12 +189,19 @@ function generateCaAndCert(certDir, { hosts = DEFAULT_CERT_HOSTS, opensslBin = r
   const key = fs.readFileSync(leafKeyPath);
   const cert = fs.readFileSync(leafCertPath);
 
+  // SSL_CERT_FILE, CURL_CA_BUNDLE, and GIT_SSL_CAINFO replace (not append to) the root store,
+  // so ship a combined bundle containing both system roots and the ephemeral proxy CA.
+  const caBundlePath = path.join(certDir, 'ca-bundle.pem');
+  const systemCa = resolveSystemCaBundle();
+  fs.writeFileSync(caBundlePath, `${systemCa.trimEnd()}\n${ca.toString('utf8').trimStart()}\n`, 'utf8');
+
   for (const tempFile of [caExtPath, leafCsrPath, leafExtPath, serialPath]) {
     fs.rmSync(tempFile, { force: true });
   }
 
   return {
     caPath: caCertPath,
+    caBundlePath,
     caKeyPath,
     keyPath: leafKeyPath,
     certPath: leafCertPath,
@@ -418,6 +453,7 @@ async function startUaProxy({
     proxyUrl,
     port: address.port,
     caPath: resolvedCert.caPath,
+    caBundlePath: resolvedCert.caBundlePath,
     ca: resolvedCert.ca,
     certDir: resolvedCertDir,
     async close() {
@@ -433,7 +469,7 @@ async function startUaProxy({
   };
 }
 
-function buildProxyEnv(proxyUrl, caPath, pid, stateDir) {
+function buildProxyEnv(proxyUrl, caPath, pid, stateDir, caBundlePath = caPath) {
   return {
     HTTP_PROXY: proxyUrl,
     HTTPS_PROXY: proxyUrl,
@@ -446,9 +482,10 @@ function buildProxyEnv(proxyUrl, caPath, pid, stateDir) {
     npm_config_proxy: proxyUrl,
     npm_config_https_proxy: proxyUrl,
     NODE_EXTRA_CA_CERTS: caPath,
-    GIT_SSL_CAINFO: caPath,
-    SSL_CERT_FILE: caPath,
-    CURL_CA_BUNDLE: caPath,
+    NODE_USE_ENV_PROXY: '1',
+    GIT_SSL_CAINFO: caBundlePath,
+    SSL_CERT_FILE: caBundlePath,
+    CURL_CA_BUNDLE: caBundlePath,
     APPCENTER_UA_PROXY_PID: String(pid),
     APPCENTER_UA_PROXY_DIR: stateDir,
   };
@@ -491,6 +528,7 @@ async function runServe(stateDir) {
         proxyUrl: proxy.proxyUrl,
         port: proxy.port,
         caPath: proxy.caPath,
+        caBundlePath: proxy.caBundlePath,
       })
     );
   } catch (err) {
@@ -530,18 +568,30 @@ async function startDaemon() {
   const baseTemp = process.env.RUNNER_TEMP || os.tmpdir();
   const stateDir = fs.mkdtempSync(path.join(baseTemp, 'appcenter-ua-proxy-'));
 
+  const daemonEnv = { ...process.env };
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'NODE_USE_ENV_PROXY']) {
+    delete daemonEnv[key];
+  }
+
   const child = spawn(process.execPath, [__filename, '--serve', '--state-dir', stateDir], {
     detached: true,
     stdio: 'ignore',
+    env: daemonEnv,
   });
   child.unref();
 
   const ready = await waitForDaemonReady(stateDir, child);
-  const proxyEnv = buildProxyEnv(ready.proxyUrl, ready.caPath, ready.pid, stateDir);
+  const proxyEnv = buildProxyEnv(
+    ready.proxyUrl,
+    ready.caPath,
+    ready.pid,
+    stateDir,
+    ready.caBundlePath
+  );
   writeGithubEnv(proxyEnv);
 
   console.log(`[ua-proxy] Started local proxy at ${ready.proxyUrl} (pid ${ready.pid}).`);
-  console.log(`[ua-proxy] Trusting ephemeral CA at ${ready.caPath}.`);
+  console.log(`[ua-proxy] Trusting ephemeral CA at ${ready.caPath} (bundle: ${ready.caBundlePath}).`);
 }
 
 function stopDaemon() {

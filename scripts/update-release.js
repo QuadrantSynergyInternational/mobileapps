@@ -4,6 +4,7 @@ const {
   loadParams,
   getCommitHash,
   httpRequest,
+  formatError,
 } = require('./ci-helper');
 
 async function main() {
@@ -54,12 +55,12 @@ async function main() {
 
     console.log(`[update-release] AppCenter release record updated successfully (HTTP ${res.status}).`);
   } catch (err) {
-    console.error('[update-release] Network error while updating release:', err.message);
+    console.error(`[update-release] Network error while updating release: ${formatError(err)}`);
     process.exit(1);
   }
 }
 
 main().catch((err) => {
-  console.error('[update-release] Unexpected error:', err.message);
+  console.error(`[update-release] Unexpected error: ${formatError(err)}`);
   process.exit(1);
 });

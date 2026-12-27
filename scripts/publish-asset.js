@@ -5,7 +5,7 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
-const { parseCliArgs, httpRequest, maskValue } = require('./ci-helper');
+const { parseCliArgs, httpRequest, formatError, maskValue } = require('./ci-helper');
 
 async function sendCallback(domain, secret, jobId, payload) {
   const url = `https://${domain}/api/artifact-jobs/${encodeURIComponent(jobId)}/callback`;
@@ -28,7 +28,7 @@ async function sendCallback(domain, secret, jobId, payload) {
       console.log(`[publish-asset] Successfully reported callback to AppCenter (HTTP ${res.status}).`);
     }
   } catch (err) {
-    console.error(`[publish-asset] Network error while sending callback: ${err.message}`);
+    console.error(`[publish-asset] Network error while sending callback: ${formatError(err)}`);
   }
 }
 
@@ -294,7 +294,8 @@ async function main() {
 }
 
 main().catch(async (err) => {
-  console.error('[publish-asset] Error:', err.message);
+  const details = formatError(err);
+  console.error(`[publish-asset] Error: ${details}`);
   const args = parseCliArgs();
   const domain = process.env.APPCENTER_DOMAIN;
   const secret = process.env.APPCENTER_SECRET;
@@ -304,10 +305,10 @@ main().catch(async (err) => {
     try {
       await sendCallback(domain, secret, jobId, {
         success: false,
-        error: `GitHub Action publication failed: ${err.message}`,
+        error: `GitHub Action publication failed: ${details}`,
       });
     } catch (cbErr) {
-      console.error('[publish-asset] Failed to send error callback:', cbErr.message);
+      console.error(`[publish-asset] Failed to send error callback: ${formatError(cbErr)}`);
     }
   }
   process.exit(1);

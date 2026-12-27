@@ -168,7 +168,26 @@ function withQuadrantUserAgent(urlStr, headers = {}) {
   } catch {
     return headers;
   }
-  return isQuadrantHost(hostname) ? { 'User-Agent': APPCENTER_USER_AGENT, ...headers } : headers;
+  if (!isQuadrantHost(hostname)) {
+    return headers;
+  }
+  const next = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== 'user-agent') {
+      next[key] = value;
+    }
+  }
+  next['User-Agent'] = APPCENTER_USER_AGENT;
+  return next;
+}
+
+function formatError(err) {
+  if (!err) return 'Unknown error';
+  const msg = err.message || String(err);
+  const cause = err.cause;
+  if (!cause) return msg;
+  const detail = cause.code || cause.message || String(cause);
+  return detail && detail !== msg ? `${msg} (${detail})` : msg;
 }
 
 async function httpRequest(urlStr, options = {}, body = null) {
@@ -231,6 +250,7 @@ async function httpRequest(urlStr, options = {}, body = null) {
 module.exports = {
   APPCENTER_USER_AGENT,
   isQuadrantHost,
+  formatError,
   PARAMS_FILE,
   parseCliArgs,
   loadParams,

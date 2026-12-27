@@ -7,7 +7,7 @@ const path = require('node:path');
 const tls = require('node:tls');
 const { after, before, describe, it } = require('node:test');
 
-const { APPCENTER_USER_AGENT, isQuadrantHost } = require('./ci-helper');
+const { APPCENTER_USER_AGENT, formatError, isQuadrantHost } = require('./ci-helper');
 const {
   buildForwardHeaders,
   buildProxyEnv,
@@ -160,18 +160,27 @@ describe('ua-proxy helpers', () => {
   });
 
   it('builds proxy and CA trust environment variables without bypassing quadrant-si.id', () => {
-    const env = buildProxyEnv('http://127.0.0.1:41234', '/tmp/ca.pem', 42, '/tmp/state');
+    const env = buildProxyEnv('http://127.0.0.1:41234', '/tmp/ca.pem', 42, '/tmp/state', '/tmp/ca-bundle.pem');
     assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:41234');
     assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:41234');
     assert.equal(env.YARN_HTTPS_PROXY, 'http://127.0.0.1:41234');
     assert.equal(env.npm_config_https_proxy, 'http://127.0.0.1:41234');
     assert.equal(env.NODE_EXTRA_CA_CERTS, '/tmp/ca.pem');
-    assert.equal(env.GIT_SSL_CAINFO, '/tmp/ca.pem');
-    assert.equal(env.SSL_CERT_FILE, '/tmp/ca.pem');
-    assert.equal(env.CURL_CA_BUNDLE, '/tmp/ca.pem');
+    assert.equal(env.NODE_USE_ENV_PROXY, '1');
+    assert.equal(env.GIT_SSL_CAINFO, '/tmp/ca-bundle.pem');
+    assert.equal(env.SSL_CERT_FILE, '/tmp/ca-bundle.pem');
+    assert.equal(env.CURL_CA_BUNDLE, '/tmp/ca-bundle.pem');
     assert.equal(env.NO_PROXY, 'localhost,127.0.0.1,::1');
     assert.equal(env.APPCENTER_UA_PROXY_PID, '42');
     assert.equal(env.APPCENTER_UA_PROXY_DIR, '/tmp/state');
+  });
+
+  it('formats fetch errors with their underlying cause details', () => {
+    const errWithCode = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+    });
+    assert.equal(formatError(errWithCode), 'fetch failed (ECONNREFUSED)');
+    assert.equal(formatError(new Error('boom')), 'boom');
   });
 });
 

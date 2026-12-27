@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 const fs = require('fs');
-const { parseCliArgs, loadParams, httpRequest } = require('./ci-helper');
+const { parseCliArgs, loadParams, httpRequest, formatError } = require('./ci-helper');
 
 async function main() {
   const args = parseCliArgs();
@@ -29,12 +29,12 @@ async function main() {
     fs.writeFileSync(outputFile, res.body, 'utf8');
     console.log(`[download-export-plist] Successfully saved export options to ${outputFile}.`);
   } catch (err) {
-    console.error('[download-export-plist] Failed to download export plist:', err.message);
+    console.error(`[download-export-plist] Failed to download export plist: ${formatError(err)}`);
     process.exit(1);
   }
 }
 
 main().catch((err) => {
-  console.error('[download-export-plist] Unexpected error:', err.message);
+  console.error(`[download-export-plist] Unexpected error: ${formatError(err)}`);
   process.exit(1);
 });
